@@ -455,6 +455,9 @@
     <string name="fm_run_shell">Run as shell</string>
 
     <!-- Native SuSFS for LKM -->
+    <string name="settings_susfs_integration">SuSFS Integration</string>
+    <string name="settings_susfs_integration_summary">Enable bundled SuSFS guard LKM and hiding engine</string>
+    <string name="settings_susfs_integration_failed">Failed to update SuSFS integration: %1$s</string>
     <string name="settings_susfs">SuSFS for LKM</string>
     <string name="settings_susfs_summary">Bundled SuSFS guard LKM and hiding configuration</string>
     <string name="susfs_title">SuSFS for LKM</string>
@@ -481,9 +484,6 @@
     <string name="susfs_logging">Enable SuSFS kernel log</string>
     <string name="susfs_avc_spoof">Spoof su context in AVC log</string>
     <string name="susfs_footer">Config lives in /data/adb/ksu/susfs/config. Tap Apply to activate changes.</string>
-
-    <string name="install_susfs_integration">Integrate SuSFS</string>
-    <string name="install_susfs_integration_summary">Bundle SuSFS guard LKM and hiding engine with this patch</string>
 
     <string name="susfs_status_not_integrated">SuSFS not integrated</string>
     <string name="susfs_save_apply">Save &amp; apply</string>

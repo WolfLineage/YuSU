@@ -120,6 +120,13 @@ fun SettingPagerMiuix(
                                 checked = uiState.checkModuleUpdate,
                                 onCheckedChange = actions.onSetCheckModuleUpdate
                             )
+                            SwitchPreference(
+                                title = stringResource(id = R.string.settings_susfs_integration),
+                                summary = stringResource(id = R.string.settings_susfs_integration_summary),
+                                enabled = !uiState.isSusfsToggleBusy,
+                                checked = uiState.isSusfsIntegrated,
+                                onCheckedChange = actions.onSetSusfsIntegrated,
+                            )
                             if (uiState.isSusfsIntegrated) {
                                 ArrowPreference(
                                     title = stringResource(id = R.string.settings_susfs),

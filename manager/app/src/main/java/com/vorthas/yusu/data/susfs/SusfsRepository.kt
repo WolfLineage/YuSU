@@ -143,12 +143,13 @@ object SusfsRepository {
         return "if [ -L '$link' ]; then rm -f '$link'; elif [ -d '$link' ]; then ${removeCopied}if [ -z \"\$(ls -A '$link')\" ]; then rmdir '$link'; fi; fi"
     }
 
-    /** Choose at LKM patch time whether the manager integrates SuSFS. */
+    /** Enable or disable the manager-owned SuSFS LKM integration from Settings. */
     fun setIntegrationEnabled(enabled: Boolean): Result<String> = runCatching {
-        ksuApp.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_INTEGRATION, enabled).apply()
-        if (enabled) {
-            install().getOrThrow()
+        if (!isRoot()) error("Root access is required")
+        val message = if (enabled) {
+            val installedMsg = install().getOrThrow()
+            ensureLoadedOnBoot()
+            installedMsg
         } else {
             val disableCmds = listOf(
                 removeHookCommand(POST_FS_LINK, HOOK_FILE_NAME),
@@ -163,6 +164,9 @@ object SusfsRepository {
             if (failures.isNotEmpty()) error("Failed to disable SuSFS integration: ${failures.first()}")
             "SuSFS integration disabled"
         }
+        ksuApp.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_INTEGRATION, enabled).apply()
+        message
     }.onFailure { Log.e(TAG, "setIntegrationEnabled failed", it) }
 
     /**

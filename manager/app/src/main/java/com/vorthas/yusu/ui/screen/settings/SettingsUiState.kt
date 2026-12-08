@@ -64,6 +64,7 @@ data class SettingsUiState(
     val isLkmMode: Boolean = false,
     val isLateLoadMode: Boolean = false,
     val isSusfsIntegrated: Boolean = false,
+    val isSusfsToggleBusy: Boolean = false,
 
     // Auto Jailbreak
     val autoJailbreak: Boolean = false,
@@ -79,6 +80,7 @@ data class SettingsScreenActions(
     val onOpenTheme: () -> Unit,
     val onSetUiModeIndex: (Int) -> Unit,
     val onOpenProfileTemplate: () -> Unit,
+    val onSetSusfsIntegrated: (Boolean) -> Unit,
     val onOpenSusfs: () -> Unit,
     val onSetSuCompatMode: (Int) -> Unit,
     val onSetKernelUmountEnabled: (Boolean) -> Unit,

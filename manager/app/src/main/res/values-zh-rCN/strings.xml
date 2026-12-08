@@ -449,6 +449,9 @@
     <string name="fm_run_shell">以普通权限执行</string>
 
     <!-- 原生 SuSFS LKM 集成 -->
+    <string name="settings_susfs_integration">集成 SuSFS</string>
+    <string name="settings_susfs_integration_summary">启用或关闭内置 SuSFS 守护 LKM 与隐藏引擎</string>
+    <string name="settings_susfs_integration_failed">切换 SuSFS 集成失败：%1$s</string>
     <string name="settings_susfs">SuSFS for LKM</string>
     <string name="settings_susfs_summary">内置 SuSFS 守护 LKM 与隐藏配置</string>
     <string name="susfs_title">SuSFS for LKM</string>
@@ -475,9 +478,6 @@
     <string name="susfs_logging">开启 SuSFS 内核日志</string>
     <string name="susfs_avc_spoof">在 AVC 日志中伪装 su 上下文</string>
     <string name="susfs_footer">配置保存在 /data/adb/ksu/susfs/config。修改后点击“立即应用配置”即可。</string>
-
-    <string name="install_susfs_integration">集成 SuSFS</string>
-    <string name="install_susfs_integration_summary">修补时一并内置 SuSFS 守护 LKM 与隐藏引擎</string>
 
     <string name="susfs_status_not_integrated">未集成 SuSFS</string>
     <string name="susfs_save_apply">保存并应用</string>

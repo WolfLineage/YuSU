@@ -423,4 +423,28 @@ class SettingsViewModel(
             }
         }
     }
+
+    fun setSusfsIntegrated(enabled: Boolean) {
+        if (_uiState.value.isSusfsToggleBusy) return
+        _uiState.update { it.copy(isSusfsToggleBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = SusfsRepository.setIntegrationEnabled(enabled)
+            val actualEnabled = SusfsRepository.isIntegrationEnabled()
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        isSusfsIntegrated = actualEnabled,
+                        isSusfsToggleBusy = false,
+                    )
+                }
+                result.onFailure { err ->
+                    Toast.makeText(
+                        ksuApp,
+                        ksuApp.getString(R.string.settings_susfs_integration_failed, err.message ?: ""),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
 }

@@ -112,6 +112,16 @@ fun SettingPagerMaterial(
                                 onCheckedChange = actions.onSetCheckModuleUpdate
                             )
                         }
+                        add {
+                            SegmentedSwitchItem(
+                                icon = Icons.Filled.Security,
+                                title = stringResource(id = R.string.settings_susfs_integration),
+                                summary = stringResource(id = R.string.settings_susfs_integration_summary),
+                                enabled = !uiState.isSusfsToggleBusy,
+                                checked = uiState.isSusfsIntegrated,
+                                onCheckedChange = actions.onSetSusfsIntegrated,
+                            )
+                        }
                         if (uiState.isSusfsIntegrated) {
                             add {
                                 val susfs = stringResource(id = R.string.settings_susfs)
