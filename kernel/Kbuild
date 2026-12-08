@@ -168,11 +168,11 @@ $(warning -- KernelSU: Git not detected, make sure git is installed in your PATH
 endif
 
 
-# Fixed semantic version 35375 (v3.5.7), matching the manager APK versionCode.
+# Fixed semantic version 35396 (v3.5.8), matching the manager APK versionCode.
 # The old formula (30000 + git commit count) drifted with every commit and made the
 # kernel LKM version disagree with the manager's displayed version. Keep this value
 # in sync with manager/build.gradle.kts getVersionCode().
-$(eval KSU_VERSION=35375)
+$(eval KSU_VERSION=35396)
 $(info -- KernelSU version: $(KSU_VERSION))
 ccflags-y += -DKSU_VERSION=$(KSU_VERSION)
 

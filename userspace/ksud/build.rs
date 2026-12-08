@@ -10,10 +10,10 @@ const BOOTSTRAP_OBJECT: &str = "lkm_image_bootstrap.o";
 const PREPARED_BOOTSTRAP_OBJECT: &str = ".lkm_image_bootstrap.o";
 
 fn get_git_version() -> Result<(u32, String), std::io::Error> {
-    // Fixed semantic version 35375 (v3.5.7), matching the manager APK versionCode
+    // Fixed semantic version 35396 (v3.5.8), matching the manager APK versionCode
     // and kernel/Kbuild KSU_VERSION. The old 30000 + git commit count drifted and
     // made the flashed LKM version disagree with the manager display.
-    let version_code: u32 = 35375;
+    let version_code: u32 = 35396;
 
     let version_name = String::from_utf8(
         Command::new("git")

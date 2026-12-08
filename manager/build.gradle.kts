@@ -14,7 +14,7 @@ extra["androidSourceCompatibility"] = JavaVersion.VERSION_21
 extra["androidTargetCompatibility"] = JavaVersion.VERSION_21
 // Semantic base version for the current development cycle; bump according to actual
 // scope of changes (e.g. patch 3.5.4, minor 3.6.0) rather than rigid multiples of 100.
-val managerBaseVersionName = "3.5.7"
+val managerBaseVersionName = "3.5.8"
 
 extra["managerVersionCode"] = getVersionCode()
 extra["managerVersionName"] = getVersionName()
