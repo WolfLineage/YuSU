@@ -247,6 +247,13 @@ mod ksud_calls {
         is_safe_mode()
     }
 
+    /// Checks whether the kernel requested a fastbootd rescue reboot.
+    pub fn check_kernel_fastbootd() -> bool {
+        let mut cmd = uapi::ksu_check_fastbootd_cmd { requested: 0 };
+        let _ = driver::ksuctl(uapi::KSU_IOCTL_CHECK_FASTBOOTD, &raw mut cmd);
+        cmd.requested != 0
+    }
+
     pub fn grant_root() -> io::Result<()> {
         driver::ksuctl(uapi::KSU_IOCTL_GRANT_ROOT, std::ptr::null_mut::<u8>())?;
         Ok(())

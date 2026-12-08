@@ -23,7 +23,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsControllerCompat
-import com.materialkolor.PaletteStyle
 import com.vorthas.yusu.media.VisualMediaConfig
 import com.vorthas.yusu.ui.webui.MonetColorsProvider
 import com.vorthas.yusu.wallpaper.LocalFolkWallpaperTokens

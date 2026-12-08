@@ -1,6 +1,7 @@
 package com.vorthas.yusu.ui.util
 
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
@@ -51,49 +52,35 @@ internal suspend fun isDownloadAvailable(uri: Uri): Boolean = withContext(Dispat
     }.getOrDefault(false)
 }
 
-fun checkNewVersion(): LatestVersionInfo {
-    if (!isNetworkAvailable(ksuApp)) return LatestVersionInfo()
+suspend fun checkNewVersion(): LatestVersionInfo = runCatching {
     // YuSU is a separate fork with its own version train and package name. Checking
     // upstream tiann/KernelSU here compares two unrelated release lines and makes the
     // "new version available" card stick forever (and can offer an incompatible APK).
     // Always check this fork's own releases instead.
     val url = "https://api.github.com/repos/WolfLineage/YuSU/releases/latest"
-    // default null value if failed
-    val defaultValue = LatestVersionInfo()
-    runCatching {
-        ksuApp.okhttpClient.newCall(Request.Builder().url(url).build()).execute()
-            .use { response ->
-                if (!response.isSuccessful) {
-                    return defaultValue
-                }
-                val body = response.body.string()
-                val json = org.json.JSONObject(body)
-                val changelog = json.optString("body")
+    val request = Request.Builder().url(url).build()
+    val json = ksuApp.updateHttpClient.newCall(request).readJson(timeoutMillis = 5_000)
+    val changelog = json.optString("body")
 
-                val assets = json.getJSONArray("assets")
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    val name = asset.getString("name")
-                    // Only consider YuSU release APKs; skip kernel modules, ksud
-                    // binaries and any other artifact in the release.
-                    if (!name.startsWith("YuSU_") || !name.endsWith(".apk")) {
-                        continue
-                    }
+    val assets = json.getJSONArray("assets")
+    // Match both YuSU_3.5.5_35355-release.apk and YuSU_v3.5.5_35355-release.apk
+    val versionPattern = Regex("^YuSU_v?(.+?)_(\\d+)-")
+    for (i in 0 until assets.length()) {
+        val asset = assets.getJSONObject(i)
+        val name = asset.getString("name")
+        // Only consider YuSU release APKs; skip kernel modules, ksud
+        // binaries and any other artifact in the release.
+        if (!name.startsWith("YuSU_") || !name.endsWith(".apk")) continue
 
-                    // Match both YuSU_3.5.5_35355-release.apk and YuSU_v3.5.5_35355-release.apk
-                    val regex = Regex("^YuSU_v?(.+?)_(\\d+)-")
-                    val matchResult = regex.find(name) ?: continue
-                    val versionCode = matchResult.groupValues[2].toInt()
-                    val downloadUrl = asset.getString("browser_download_url")
-
-                    return LatestVersionInfo(
-                        versionCode,
-                        downloadUrl,
-                        changelog
-                    )
-                }
-
-            }
+        val match = versionPattern.find(name) ?: continue
+        return@runCatching LatestVersionInfo(
+            versionCode = match.groupValues[2].toInt(),
+            downloadUrl = asset.getString("browser_download_url"),
+            changelog = changelog,
+        )
     }
-    return defaultValue
+    LatestVersionInfo()
+}.getOrElse {
+    if (it is CancellationException) throw it
+    LatestVersionInfo()
 }

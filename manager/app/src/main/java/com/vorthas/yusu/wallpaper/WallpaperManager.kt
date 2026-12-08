@@ -7,10 +7,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.toArgb
 import androidx.core.net.toUri
-import com.materialkolor.ktx.themeColorOrNull
+import com.materialkolor.quantize.QuantizerCelebi
+import com.materialkolor.score.Score
 import com.vorthas.yusu.wallpaper.surface.SurfaceId
 import com.vorthas.yusu.wallpaper.surface.SurfaceRegistry
 import com.vorthas.yusu.wallpaper.surface.SurfaceStore
@@ -442,7 +441,13 @@ object WallpaperManager {
     fun computeSeed(file: File): Int? {
         val bitmap = decodeSampled(file, 256) ?: return null
         return try {
-            bitmap.asImageBitmap().themeColorOrNull()?.toArgb()
+            val width = bitmap.width
+            val height = bitmap.height
+            if (width <= 0 || height <= 0) return null
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            val quantized = QuantizerCelebi.quantize(pixels, 128)
+            if (quantized.isEmpty()) null else Score.score(quantized).firstOrNull()
         } catch (_: Throwable) {
             null
         } finally {

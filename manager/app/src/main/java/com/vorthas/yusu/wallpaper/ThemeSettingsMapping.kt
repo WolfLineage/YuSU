@@ -5,11 +5,11 @@ package com.vorthas.yusu.wallpaper
 
 import android.app.LocaleManager
 import android.os.Build
-import com.materialkolor.PaletteStyle
 import com.vorthas.yusu.data.repository.SettingsRepository
 import com.vorthas.yusu.data.repository.SettingsRepositoryImpl
 import com.vorthas.yusu.ksuApp
 import com.vorthas.yusu.ui.theme.ColorMode
+import com.vorthas.yusu.ui.theme.PaletteStyle
 import org.json.JSONObject
 
 /** Protocol names map onto the existing settings repository; no second settings store. */

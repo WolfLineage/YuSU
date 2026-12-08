@@ -85,7 +85,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
 import com.vorthas.yusu.R
 import com.vorthas.yusu.ui.component.bottombar.useNavigationRail
@@ -101,6 +100,7 @@ import com.vorthas.yusu.ui.component.material.expressiveTopAppBarColors
 import com.vorthas.yusu.ui.navigation3.LocalNavigator
 import com.vorthas.yusu.ui.navigation3.Route
 import com.vorthas.yusu.ui.theme.ColorMode
+import com.vorthas.yusu.ui.theme.PaletteStyle
 import com.vorthas.yusu.ui.theme.keyColorOptions
 import com.vorthas.yusu.ui.theme.rememberKernelSUColorScheme
 import kotlin.math.roundToInt
@@ -262,12 +262,15 @@ fun ColorPaletteScreenMaterial(
                             )
                         },
                         {
-                            val specs = ColorSpec.SpecVersion.entries
+                            val isCmf = colorStyle == PaletteStyle.Cmf
+                            val specs = if (isCmf) listOf(ColorSpec.SpecVersion.SPEC_2026)
+                            else ColorSpec.SpecVersion.entries.filter { it != ColorSpec.SpecVersion.SPEC_2026 }
                             SegmentedDropdownItem(
                                 icon = Icons.Rounded.DesignServices,
                                 title = stringResource(R.string.settings_color_spec),
                                 items = specs.map { it.name },
                                 selectedIndex = specs.indexOf(colorSpec).coerceAtLeast(0),
+                                enabled = !isCmf,
                                 onItemSelected = { index ->
                                     actions.onSetColorSpec(specs[index].name)
                                 }
@@ -376,9 +379,8 @@ fun ColorPaletteScreenMaterial(
                                 items = listOf(
                                     stringResource(id = R.string.settings_pager_gesture_native),
                                     stringResource(id = R.string.settings_pager_gesture_cross_axis),
-                                    stringResource(id = R.string.settings_pager_gesture_ios_like),
                                 ),
-                                selectedIndex = uiState.pagerInterceptionMode.coerceIn(0, 2),
+                                selectedIndex = uiState.pagerInterceptionMode,
                                 onItemSelected = actions.onSetPagerInterceptionMode,
                             )
                         },
@@ -430,6 +432,7 @@ fun ColorPaletteScreenMaterial(
 
                         Slider(
                             state = sliderState,
+                            onValueChange = { sliderState.value = it },
                             onValueChangeFinished = { actions.onSetPageScale(sliderState.value) },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -482,6 +485,7 @@ fun ColorPaletteScreenMaterial(
 
                         Slider(
                             state = sliderState,
+                            onValueChange = { sliderState.value = it },
                             onValueChangeFinished = {
                                 actions.onSetModuleDescriptionMaxLines(sliderState.value.roundToInt())
                             },

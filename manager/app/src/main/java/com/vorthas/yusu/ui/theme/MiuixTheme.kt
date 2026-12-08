@@ -17,7 +17,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.core.view.WindowInsetsControllerCompat
-import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
 import com.vorthas.yusu.media.VisualMediaConfig
 import com.vorthas.yusu.ui.webui.MonetColorsProvider
@@ -96,20 +95,22 @@ fun MiuixKernelSUTheme(
         else -> null
     }
 
-    val controller = ThemeController(
-        when (appSettings.colorMode) {
-            ColorMode.SYSTEM -> ColorSchemeMode.System
-            ColorMode.LIGHT -> ColorSchemeMode.Light
-            ColorMode.DARK -> ColorSchemeMode.Dark
-            ColorMode.MONET_SYSTEM -> ColorSchemeMode.MonetSystem
-            ColorMode.MONET_LIGHT -> ColorSchemeMode.MonetLight
-            ColorMode.MONET_DARK, ColorMode.DARK_AMOLED -> ColorSchemeMode.MonetDark
-        },
-        keyColor = resolvedKeyColor,
-        isDark = darkTheme,
-        paletteStyle = miuixPaletteStyle,
-        colorSpec = miuixColorSpec,
-    )
+    val controller = remember(appSettings.colorMode, resolvedKeyColor, darkTheme, miuixPaletteStyle, miuixColorSpec) {
+        ThemeController(
+            colorSchemeMode = when (appSettings.colorMode) {
+                ColorMode.SYSTEM -> ColorSchemeMode.System
+                ColorMode.LIGHT -> ColorSchemeMode.Light
+                ColorMode.DARK -> ColorSchemeMode.Dark
+                ColorMode.MONET_SYSTEM -> ColorSchemeMode.MonetSystem
+                ColorMode.MONET_LIGHT -> ColorSchemeMode.MonetLight
+                ColorMode.MONET_DARK, ColorMode.DARK_AMOLED -> ColorSchemeMode.MonetDark
+            },
+            keyColor = resolvedKeyColor,
+            isDark = darkTheme,
+            paletteStyle = miuixPaletteStyle,
+            colorSpec = miuixColorSpec,
+        )
+    }
 
     val configuredFontFamily = remember(FontConfig.fontMode, FontConfig.customFontFilename) {
         FontConfig.getFontFamily(context)
@@ -254,4 +255,40 @@ private fun miuixTextStylesFor(fontFamily: FontFamily): TextStyles {
         title3 = base.title3.copy(fontFamily = fontFamily),
         title4 = base.title4.copy(fontFamily = fontFamily),
     )
+}
+
+@Composable
+internal fun rememberMiuixThemeController(appSettings: AppSettings, darkTheme: Boolean): ThemeController {
+    val context = LocalContext.current
+    val seed = when {
+        appSettings.keyColor != 0 -> Color(appSettings.keyColor)
+        appSettings.colorMode.isMonet ->
+            (if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).primary
+        else -> null
+    }
+    val miuixPaletteStyle = try {
+        ThemePaletteStyle.valueOf(appSettings.paletteStyle.name)
+    } catch (_: Exception) {
+        ThemePaletteStyle.TonalSpot
+    }
+    return remember(appSettings, darkTheme, seed) {
+        ThemeController(
+            colorSchemeMode = when (appSettings.colorMode) {
+                ColorMode.SYSTEM -> ColorSchemeMode.System
+                ColorMode.LIGHT -> ColorSchemeMode.Light
+                ColorMode.DARK -> ColorSchemeMode.Dark
+                ColorMode.MONET_SYSTEM -> ColorSchemeMode.MonetSystem
+                ColorMode.MONET_LIGHT -> ColorSchemeMode.MonetLight
+                ColorMode.MONET_DARK, ColorMode.DARK_AMOLED -> ColorSchemeMode.MonetDark
+            },
+            keyColor = seed,
+            isDark = darkTheme,
+            paletteStyle = miuixPaletteStyle,
+            colorSpec = if (appSettings.colorSpec.effectiveFor(appSettings.paletteStyle) == ColorSpec.SpecVersion.SPEC_2025) {
+                ThemeColorSpec.Spec2025
+            } else {
+                ThemeColorSpec.Spec2021
+            },
+        )
+    }
 }

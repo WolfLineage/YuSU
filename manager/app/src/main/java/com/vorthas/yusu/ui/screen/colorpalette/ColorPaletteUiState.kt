@@ -1,10 +1,10 @@
 package com.vorthas.yusu.ui.screen.colorpalette
 
 import androidx.compose.runtime.Immutable
-import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
 import com.vorthas.yusu.ui.screen.settings.SettingsUiState
 import com.vorthas.yusu.ui.theme.ColorMode
+import com.vorthas.yusu.ui.theme.PaletteStyle
 
 @Immutable
 data class ColorPaletteUiState(

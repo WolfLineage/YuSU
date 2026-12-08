@@ -3,9 +3,9 @@ use std::os::fd::RawFd;
 use anyhow::Result;
 
 pub use ksu_core::supercall::{
-    FeatureState, check_kernel_safemode, claim_inherited_driver_fd, ensure_uapi_version_matched,
-    get_info, get_version, is_late_load, is_lkm, is_preinit_supported, report_boot_complete,
-    report_module_mounted, report_post_fs_data, runtime_mode, uapi_version,
+    FeatureState, check_kernel_fastbootd, check_kernel_safemode, claim_inherited_driver_fd,
+    ensure_uapi_version_matched, get_info, get_version, is_late_load, is_lkm, is_preinit_supported,
+    report_boot_complete, report_module_mounted, report_post_fs_data, runtime_mode, uapi_version,
 };
 
 pub fn setup_sigsys_handler() {

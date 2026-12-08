@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailDefaults
 import androidx.compose.material3.WideNavigationRailItem
+import androidx.compose.material3.WideNavigationRailState
 import androidx.compose.material3.WideNavigationRailValue
 import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
@@ -29,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.vorthas.yusu.Natives
 import com.vorthas.yusu.R
 import com.vorthas.yusu.data.repository.SettingsRepositoryImpl
 import com.vorthas.yusu.media.MediaFeedback
@@ -40,19 +40,7 @@ import com.vorthas.yusu.wallpaper.LocalFolkWallpaperTokens
 import kotlinx.coroutines.launch
 
 @Composable
-fun NavigationRailMaterial(
-    navigationBadge: NavigationBadgeState,
-    enableFileManager: Boolean,
-    enableTerminal: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val fullFeatured = Natives.isFullFeatured()
-    if (!fullFeatured) return
-
-    val mainPagerState = LocalMainPagerState.current
-    val items = visibleDestinations(enableFileManager, enableTerminal)
-    val wallpaperTokens = LocalFolkWallpaperTokens.current
-
+internal fun rememberMaterialNavigationRailState(): WideNavigationRailState {
     val settingsRepo = remember { SettingsRepositoryImpl() }
     val state = rememberWideNavigationRailState(
         initialValue = if (settingsRepo.navigationRailExpanded) {
@@ -61,12 +49,26 @@ fun NavigationRailMaterial(
             WideNavigationRailValue.Collapsed
         },
     )
+    LaunchedEffect(state.targetValue) {
+        settingsRepo.navigationRailExpanded = state.targetValue == WideNavigationRailValue.Expanded
+    }
+    return state
+}
+
+@Composable
+internal fun NavigationRailMaterial(
+    navigationBadge: NavigationBadgeState,
+    state: WideNavigationRailState,
+    enableFileManager: Boolean = true,
+    enableTerminal: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val mainPagerState = LocalMainPagerState.current
+    val items = visibleDestinations(enableFileManager, enableTerminal)
+    val wallpaperTokens = LocalFolkWallpaperTokens.current
+
     val scope = rememberCoroutineScope()
     val expanded = state.targetValue == WideNavigationRailValue.Expanded
-    LaunchedEffect(state.targetValue) {
-        settingsRepo.navigationRailExpanded =
-            state.targetValue == WideNavigationRailValue.Expanded
-    }
 
     WallpaperChromeZone(
         edge = ChromeEdge.Start,

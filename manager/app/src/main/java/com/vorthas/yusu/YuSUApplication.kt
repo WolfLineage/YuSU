@@ -20,6 +20,7 @@ import com.vorthas.yusu.ui.theme.FontConfig
 import com.vorthas.yusu.ui.viewmodel.SuperUserViewModel
 import com.vorthas.yusu.wallpaper.WallpaperConfig
 import okhttp3.Cache
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
@@ -41,6 +42,9 @@ class YuSUApplication : Application(), ViewModelStoreOwner {
     }
 
     lateinit var okhttpClient: OkHttpClient
+    val updateHttpClient: OkHttpClient by lazy {
+        okhttpClient.newBuilder().dispatcher(Dispatcher()).build()
+    }
     private val appViewModelStore by lazy { ViewModelStore() }
 
     private fun isUserUnlocked(): Boolean =

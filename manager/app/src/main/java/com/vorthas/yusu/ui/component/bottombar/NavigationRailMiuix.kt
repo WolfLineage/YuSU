@@ -1,178 +1,156 @@
 package com.vorthas.yusu.ui.component.bottombar
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.vorthas.yusu.Natives
 import com.vorthas.yusu.R
 import com.vorthas.yusu.data.repository.SettingsRepositoryImpl
 import com.vorthas.yusu.media.MediaFeedback
 import com.vorthas.yusu.ui.LocalMainPagerState
-import com.vorthas.yusu.ui.component.material.ChromeEdge
-import com.vorthas.yusu.ui.component.material.WallpaperChromeZone
-import com.vorthas.yusu.ui.theme.LocalRailAnimating
-import com.vorthas.yusu.wallpaper.LocalFolkWallpaperTokens
-import kotlinx.coroutines.delay
-import top.yukonga.miuix.kmp.basic.BadgedBox
-import top.yukonga.miuix.kmp.basic.NavigationRail
-import top.yukonga.miuix.kmp.basic.NavigationRailItem
-import top.yukonga.miuix.kmp.basic.NavigationRailValue
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.rememberNavigationRailState
-import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.vorthas.yusu.ui.component.miuix.GlassSearchHost
+import com.vorthas.yusu.ui.component.miuix.LocalSearchTopPadding
+import com.vorthas.yusu.ui.theme.LocalEnableBlur
+import com.vorthas.yusu.ui.util.rememberBlurBackdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassNavigationRail
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
+import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
+
+internal val LocalRailTitleAlpha = compositionLocalOf<() -> Float> { { 1f } }
+internal val LocalRailCenterObstructionStart = compositionLocalOf<() -> Dp> { { Dp.Unspecified } }
+private val LocalRailInsets = compositionLocalOf<RailInsets?> { null }
 
 @Composable
-fun NavigationRailMiuix(
-    navigationBadge: NavigationBadgeState,
-    enableFileManager: Boolean,
-    enableTerminal: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val fullFeatured = Natives.isFullFeatured()
-    if (!fullFeatured) return
+internal fun miuixSafeInsets(): WindowInsets =
+    WindowInsets.systemBars.union(WindowInsets.captionBar).union(WindowInsets.displayCutout)
 
-    val mainState = LocalMainPagerState.current
-    val wallpaperTokens = LocalFolkWallpaperTokens.current
+@Composable
+internal fun miuixPageHorizontalInsets(): WindowInsets {
+    val safeInsets = miuixSafeInsets().only(WindowInsetsSides.Horizontal)
+    return LocalRailInsets.current?.let { safeInsets.add(it) } ?: safeInsets
+}
 
-    val visible = visibleDestinations(enableFileManager, enableTerminal)
-    val items = visible.map { item ->
-        Pair(stringResource(item.destination.label), item.destination.icon)
+@Composable
+internal fun Modifier.miuixPageTopBarInsets(): Modifier = windowInsetsPadding(miuixPageHorizontalInsets())
+    .windowInsetsPadding(miuixSafeInsets().only(WindowInsetsSides.Top))
+
+@Composable
+internal fun WithMiuixPageRailInsets(freeze: () -> Boolean, content: @Composable () -> Unit) {
+    val railInsets = LocalRailInsets.current
+    if (railInsets == null) {
+        content()
+        return
     }
+
+    val pageInsets = remember(railInsets, freeze) { railInsets.freezeWhile(freeze) }
+    CompositionLocalProvider(LocalRailInsets provides pageInsets, content = content)
+}
+
+private class RailInsets(private val start: () -> Dp) : WindowInsets {
+    // Cached in dp so density and layout direction still apply to frozen pages.
+    fun freezeWhile(freeze: () -> Boolean): RailInsets {
+        var lastStart = Dp.Unspecified
+        return RailInsets {
+            if (freeze() && lastStart != Dp.Unspecified) lastStart else start().also { lastStart = it }
+        }
+    }
+
+    override fun getLeft(density: Density, layoutDirection: LayoutDirection): Int =
+        if (layoutDirection == LayoutDirection.Ltr) with(density) { start().roundToPx() } else 0
+
+    override fun getRight(density: Density, layoutDirection: LayoutDirection): Int =
+        if (layoutDirection == LayoutDirection.Rtl) with(density) { start().roundToPx() } else 0
+
+    override fun getTop(density: Density) = 0
+    override fun getBottom(density: Density) = 0
+}
+
+@Composable
+internal fun rememberMiuixNavigationRailState(): GlassNavigationRailState {
     val settingsRepo = remember { SettingsRepositoryImpl() }
-    val state = rememberNavigationRailState(
-        initialValue = if (settingsRepo.navigationRailExpanded) {
-            NavigationRailValue.Expanded
-        } else {
-            NavigationRailValue.Collapsed
-        },
-    )
-    val railAnimating = LocalRailAnimating.current
-    LaunchedEffect(state.currentValue) {
-        settingsRepo.navigationRailExpanded = state.isExpanded
-        // The rail morph spring settles in ~0.55s. Suspend the page-wide blur for
-        // that window: the per-frame width change otherwise re-records the whole
-        // page's backdrop and re-runs the 25f blur shader, which janks on tablets.
-        // Keying on currentValue cancels the previous delay on rapid toggles.
-        railAnimating.value = true
-        delay(600)
-        railAnimating.value = false
+    val state = rememberGlassNavigationRailState(initialExpanded = settingsRepo.navigationRailExpanded)
+    LaunchedEffect(state.expanded) {
+        settingsRepo.navigationRailExpanded = state.expanded
     }
+    return state
+}
 
-    WallpaperChromeZone(
-        edge = ChromeEdge.Start,
-        modifier = modifier,
-        material = wallpaperTokens?.chrome,
-    ) {
-        NavigationRail(
-            state = state,
-            color = if (wallpaperTokens != null) Color.Transparent else MiuixTheme.colorScheme.surface,
-            expandContentDescription = stringResource(R.string.nav_rail_expand),
-            collapseContentDescription = stringResource(R.string.nav_rail_collapse),
-        ) {
-            items.forEachIndexed { index, (label, icon) ->
-                val visibleItem = visible[index]
-                val page = visibleItem.page
-                val destination = visibleItem.destination
-                val selected = mainState.selectedPage == page
-                val badge = navigationBadgeFor(page, navigationBadge)
-                val hasCustomIcon = rememberCustomNavIconUri(destination) != null
-                if (hasCustomIcon) {
-                    val contentColor = if (selected) {
-                        MiuixTheme.colorScheme.onBackground
-                    } else {
-                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    }
-                    val iconSlot: @Composable () -> Unit = {
-                        val iconContent: @Composable () -> Unit = {
-                            NavBarIcon(
-                                destination = destination,
-                                isSelected = selected,
-                                tint = contentColor,
-                                fallbackVector = icon,
-                            )
-                        }
-                        if (badge != null) {
-                            BadgedBox(badge = { badge() }) { iconContent() }
-                        } else {
-                            iconContent()
-                        }
-                    }
-                    if (state.isExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(56.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) {
-                                    if (!selected) {
-                                        MediaFeedback.navigation()
-                                        mainState.animateToPage(page)
-                                    }
-                                }
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            iconSlot()
-                            Text(
-                                text = label,
-                                color = contentColor,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(56.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) {
-                                    if (!selected) {
-                                        MediaFeedback.navigation()
-                                        mainState.animateToPage(page)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            iconSlot()
-                        }
-                    }
-                } else {
-                    NavigationRailItem(
-                        selected = selected,
-                        onClick = {
-                            if (!selected) {
-                                MediaFeedback.navigation()
-                            }
-                            mainState.animateToPage(page)
-                        },
-                        icon = icon,
-                        label = label,
-                        badge = badge,
-                    )
-                }
+@Composable
+internal fun NavigationRailMiuix(
+    navigationBadge: NavigationBadgeState,
+    state: GlassNavigationRailState = rememberMiuixNavigationRailState(),
+    enableFileManager: Boolean = true,
+    enableTerminal: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val mainState = LocalMainPagerState.current
+    val visible = visibleDestinations(enableFileManager, enableTerminal)
+    val selectedVisibleIndex = visible.indexOfFirst { it.page == mainState.selectedPage }.coerceAtLeast(0)
+    val titleAlpha: () -> Float = remember(state) { { state.progress } }
+    val centerObstructionStart: () -> Dp = remember(state) {
+        { if (!state.expanded && state.collapsedWidth > 0.dp) state.collapsedStart else Dp.Unspecified }
+    }
+    val searchTopPadding = remember(state) {
+        { (GlassNavigationRailDefaults.CollapsedTop + GlassNavigationRailDefaults.CollapsedHeight + 4.dp) * (1f - state.progress) }
+    }
+    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    val railInsets = remember(state) {
+        RailInsets { (GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth) * state.progress }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)) {
+            CompositionLocalProvider(
+                LocalRailTitleAlpha provides titleAlpha,
+                LocalRailCenterObstructionStart provides centerObstructionStart,
+                LocalRailInsets provides railInsets,
+                LocalSearchTopPadding provides searchTopPadding,
+            ) {
+                GlassSearchHost(content)
             }
         }
+        GlassNavigationRail(
+            items = visible.map { item ->
+                GlassNavigationItem(
+                    icon = item.destination.icon,
+                    label = stringResource(item.destination.label),
+                    badge = rememberNavigationBadge(item.page, navigationBadge),
+                )
+            },
+            selectedIndex = selectedVisibleIndex,
+            onSelect = { index ->
+                val targetPage = visible[index].page
+                if (mainState.selectedPage != targetPage) {
+                    MediaFeedback.navigation()
+                }
+                mainState.animateToPage(targetPage)
+            },
+            backdrop = backdrop,
+            modifier = Modifier.windowInsetsPadding(miuixSafeInsets()),
+            defaultWindowInsetsPadding = false,
+            state = state,
+            expandContentDescription = stringResource(R.string.nav_rail_expand),
+            collapseContentDescription = stringResource(R.string.nav_rail_collapse),
+        )
     }
 }

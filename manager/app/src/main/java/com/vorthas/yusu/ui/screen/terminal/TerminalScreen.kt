@@ -63,7 +63,6 @@ import com.vorthas.yusu.ui.component.material.ChromeEdge
 import com.vorthas.yusu.ui.component.material.WallpaperChromeZone
 import com.vorthas.yusu.ui.component.material.expressiveTopAppBarColors
 import com.vorthas.yusu.ui.theme.LocalEnableBlur
-import com.vorthas.yusu.ui.util.BlurredBar
 import com.vorthas.yusu.ui.util.rememberBlurBackdrop
 import com.vorthas.yusu.wallpaper.FolkWallpaperTokens
 import com.vorthas.yusu.wallpaper.LocalFolkWallpaperTokens
@@ -111,9 +110,9 @@ import com.vorthas.yusu.ui.LocalUiMode
 import com.vorthas.yusu.ui.UiMode
 import com.vorthas.yusu.ui.navigation3.LocalNavigator
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
-import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixTopAppBar
 
 /**
  * Bottom inset for the terminal: when the IME is up it covers the floating bottom
@@ -181,31 +180,29 @@ internal fun TerminalScreenMiuix(
     val wpTokens = LocalFolkWallpaperTokens.current
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
-    val blurActive = backdrop != null
-    val barColor = if (blurActive || wpTokens != null) Color.Transparent else MiuixTheme.colorScheme.surface
     val actionTint = wpTokens?.chrome?.contentColor ?: MiuixTheme.colorScheme.onBackground
 
     MiuixScaffold(
         containerColor = if (wpTokens != null) Color.Transparent else MiuixTheme.colorScheme.surface,
         topBar = {
-            // Same Miuix TopAppBar component other pages use, so title size/position match.
             WallpaperChromeZone(edge = ChromeEdge.Top) {
-                BlurredBar(backdrop) {
-                    MiuixTopAppBar(
-                        color = barColor,
-                        title = stringResource(R.string.terminal),
-                        navigationIcon = {
-                            IconButton(onClick = actions.onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = actionTint)
-                            }
-                        },
-                        actions = {
-                            IconButton(onClick = actions.onClear) {
-                                Icon(Icons.Filled.Delete, contentDescription = "清空", tint = actionTint)
-                            }
-                        },
-                    )
-                }
+                GlassTopAppBar(
+                    backdrop = backdrop,
+                    progressiveBlur = true,
+                    expandable = false,
+                    backgroundAlpha = if (wpTokens != null) ({ 0f }) else ({ 1f }),
+                    title = stringResource(R.string.terminal),
+                    navigationIcon = {
+                        IconButton(onClick = actions.onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = actionTint)
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = actions.onClear) {
+                            Icon(Icons.Filled.Delete, contentDescription = "清空", tint = actionTint)
+                        }
+                    },
+                )
             }
         },
         popupHost = {},

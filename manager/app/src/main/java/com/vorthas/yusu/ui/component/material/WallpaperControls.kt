@@ -185,6 +185,7 @@ fun SegmentedSliderItem(
                 } else {
                     Slider(
                         state = sliderState,
+                        onValueChange = { sliderState.value = it },
                         onValueChangeFinished = { onValueChangeFinished(sliderState.value) },
                         enabled = enabled,
                         modifier = Modifier.fillMaxWidth(),

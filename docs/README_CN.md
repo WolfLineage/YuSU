@@ -42,8 +42,8 @@ YuSU 支持 Android GKI 2.0 设备（`android12-5.10` ~ `android17-6.18`，LKM �
 
 ## 许可证
 
-- 目录 `kernel` 下所有文件采用 [GPL-2.0-only](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html) 协议。
-- 除 `kernel` 目录外的其余部分采用 [GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html) 协议。
+- 目录 `kernel` 和 `uapi` 下所有文件采用 [GPL-2.0-only](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html) 协议。
+- 除 `kernel` 和 `uapi` 目录外的其余部分采用 [GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html) 协议。
 
 ## 作者与鸣谢
 

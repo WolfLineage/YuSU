@@ -7,13 +7,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
 import com.vorthas.yusu.YuSUApplication
 import com.vorthas.yusu.ui.LocalUiMode
 import com.vorthas.yusu.ui.UiMode
 import com.vorthas.yusu.ui.navigation3.LocalNavigator
 import com.vorthas.yusu.ui.theme.ColorMode
+import com.vorthas.yusu.ui.theme.PaletteStyle
 import com.vorthas.yusu.ui.viewmodel.SettingsViewModel
 
 @Composable

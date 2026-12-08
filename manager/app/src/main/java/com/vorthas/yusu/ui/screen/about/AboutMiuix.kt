@@ -2,6 +2,7 @@ package com.vorthas.yusu.ui.screen.about
 
 import android.os.Build
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -59,33 +60,32 @@ import com.vorthas.yusu.R
 import com.vorthas.yusu.ui.component.material.ChromeEdge
 import com.vorthas.yusu.ui.component.material.WallpaperChromeZone
 import com.vorthas.yusu.ui.component.miuix.effect.BgEffectBackground
-import com.vorthas.yusu.ui.component.miuix.effect.ColorBlendToken
 import com.vorthas.yusu.ui.theme.LocalEnableBlur
 import com.vorthas.yusu.ui.theme.isInDarkTheme
-import com.vorthas.yusu.ui.util.BlurredBar
+import com.vorthas.yusu.ui.util.overScrollTopAppBar
 import com.vorthas.yusu.ui.util.rememberBlurBackdrop
 import com.vorthas.yusu.wallpaper.LocalFolkWallpaperTokens
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
-import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurBlendMode
 import top.yukonga.miuix.kmp.blur.BlurColors
-import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.glass.GlassCard
+import top.yukonga.miuix.kmp.glass.GlassCardDefaults
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import androidx.compose.ui.graphics.BlendMode as ComposeBlendMode
 
@@ -113,12 +113,6 @@ fun AboutScreenMiuix(
     val enableBlur = LocalEnableBlur.current
     val wpTokens = LocalFolkWallpaperTokens.current
     val barBlurBackdrop = rememberBlurBackdrop(enableBlur)
-    val blurActive = barBlurBackdrop != null && scrollProgress == 1f
-    val barColor = if (blurActive || wpTokens != null) {
-        Color.Transparent
-    } else {
-        if (scrollProgress == 1f) colorScheme.surface else Color.Transparent
-    }
 
     Scaffold(
         containerColor = if (wpTokens != null) Color.Transparent else colorScheme.surface,
@@ -127,31 +121,31 @@ fun AboutScreenMiuix(
                 edge = ChromeEdge.Top,
                 progress = { scrollProgress },
             ) {
-                BlurredBar(backdrop = barBlurBackdrop, blurActive = blurActive) {
-                    SmallTopAppBar(
-                        title = state.title,
-                        scrollBehavior = topAppBarScrollBehavior,
-                        color = barColor,
-                        titleColor = colorScheme.onSurface.copy(
-                            alpha = ((scrollProgress - 0.35f) / 0.65f).coerceIn(0f, 1f),
-                        ),
-                        navigationIcon = {
-                            IconButton(
-                                onClick = actions.onBack
-                            ) {
-                                val layoutDirection = LocalLayoutDirection.current
-                                Icon(
-                                    modifier = Modifier.graphicsLayer {
-                                        if (layoutDirection == LayoutDirection.Rtl) scaleX = -1f
-                                    },
-                                    imageVector = MiuixIcons.Back,
-                                    contentDescription = null,
-                                    tint = colorScheme.onBackground
-                                )
-                            }
-                        },
-                    )
-                }
+                GlassTopAppBar(
+                    backdrop = barBlurBackdrop,
+                    progressiveBlur = true,
+                    expandable = false,
+                    title = state.title,
+                    scrollBehavior = topAppBarScrollBehavior,
+                    titleAlpha = { ((scrollProgress - 0.35f) / 0.65f).coerceIn(0f, 1f) },
+                    backgroundAlpha = { if (wpTokens != null) 0f else if (scrollProgress == 1f) 1f else 0f },
+                    isContentScrolled = lazyListState.canScrollBackward,
+                    navigationIcon = {
+                        GlassIconButton(
+                            onClick = actions.onBack
+                        ) {
+                            val layoutDirection = LocalLayoutDirection.current
+                            Icon(
+                                modifier = Modifier.size(28.dp).graphicsLayer {
+                                    if (layoutDirection == LayoutDirection.Rtl) scaleX = -1f
+                                },
+                                imageVector = MiuixIcons.Symbol.ChevronBackward.toImageVector(),
+                                contentDescription = null,
+                                tint = colorScheme.onBackground
+                            )
+                        }
+                    },
+                )
             }
         },
         popupHost = { },
@@ -192,10 +186,6 @@ private fun AboutContent(
     val effectBackground =
         remember(enableBlur) { isRuntimeShaderSupported() && enableBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM }
 
-    val blendColors = remember(isInDark) {
-        if (isInDark) ColorBlendToken.Overlay_Thin_Light
-        else ColorBlendToken.Pured_Regular_Light
-    }
     val logoBlend = remember(isInDark) {
         if (isInDark) {
             listOf(
@@ -293,10 +283,13 @@ private fun AboutContent(
                     .size(96.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .graphicsLayer {
+                        clip = true
+                        shape = RoundedCornerShape(24.dp)
                         alpha = 1 - iconProgress
                         scaleX = 1 - (iconProgress * 0.05f)
                         scaleY = 1 - (iconProgress * 0.05f)
                     }
+                    .background(Color.White)
                     .onGloballyPositioned { coordinates ->
                         if (iconY != 0f) return@onGloballyPositioned
                         val y = coordinates.positionInWindow().y
@@ -369,7 +362,7 @@ private fun AboutContent(
             modifier = Modifier
                 .fillMaxSize()
                 .scrollEndHaptic()
-                .overScrollVertical()
+                .overScrollTopAppBar(topAppBarScrollBehavior)
                 .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
             contentPadding = PaddingValues(
                 top = scrollPadding.calculateTopPadding(),
@@ -414,26 +407,13 @@ private fun AboutContent(
                 ) {
                     val cardColor = when {
                         wpTokens != null -> wpTokens.group.fill
-                        enableBlur -> Color.Transparent
+                        effectBackground -> GlassCardDefaults.color()
                         else -> colorScheme.surfaceContainer
                     }
-                    Card(
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp)
-                            .then(
-                                if (enableBlur) {
-                                    Modifier.textureBlur(
-                                        backdrop = backdrop,
-                                        shape = RoundedCornerShape(16.dp),
-                                        blurRadius = 60f,
-                                        colors = BlurColors(blendColors = blendColors),
-                                        enabled = true,
-                                    )
-                                } else Modifier
-                            ),
-                        colors = CardDefaults.defaultColors(
-                            cardColor,
-                            Color.Transparent,
+                    GlassCard(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        colors = GlassCardDefaults.colors(
+                            color = cardColor,
                         ),
                     ) {
                         state.links.forEach {

@@ -12,29 +12,18 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DeveloperBoard
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Send
@@ -42,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -57,6 +47,10 @@ import com.vorthas.yusu.KernelVersion
 import com.vorthas.yusu.Natives
 import com.vorthas.yusu.R
 import com.vorthas.yusu.ui.component.WarningLevel
+import com.vorthas.yusu.ui.component.bottombar.LocalRailCenterObstructionStart
+import com.vorthas.yusu.ui.component.bottombar.LocalRailTitleAlpha
+import com.vorthas.yusu.ui.component.bottombar.miuixPageHorizontalInsets
+import com.vorthas.yusu.ui.component.bottombar.miuixPageTopBarInsets
 import com.vorthas.yusu.ui.component.dialog.rememberConfirmDialog
 import com.vorthas.yusu.ui.component.material.ChromeEdge
 import com.vorthas.yusu.ui.component.material.WallpaperChromeZone
@@ -65,11 +59,13 @@ import com.vorthas.yusu.ui.component.rebootlistpopup.RebootListPopupMiuix
 import com.vorthas.yusu.ui.component.statustag.StatusTag
 import com.vorthas.yusu.ui.theme.LocalEnableBlur
 import com.vorthas.yusu.ui.theme.isInDarkTheme
-import com.vorthas.yusu.ui.util.BlurredBar
 import com.vorthas.yusu.ui.util.module.LatestVersionInfo
+import com.vorthas.yusu.ui.util.overScrollTopAppBar
 import com.vorthas.yusu.ui.util.rememberBlurBackdrop
+import com.vorthas.yusu.ui.util.shouldShowSplitPane
 import com.vorthas.yusu.wallpaper.LocalFolkWallpaperTokens
 import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -79,15 +75,25 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.BookCourseSchedule
+import top.yukonga.miuix.kmp.icon.symbol.Favorites
+import top.yukonga.miuix.kmp.icon.symbol.Filter
+import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
+import top.yukonga.miuix.kmp.icon.symbol.PhoneBackupRestore
+import top.yukonga.miuix.kmp.icon.symbol.Processor
+import top.yukonga.miuix.kmp.icon.symbol.Security2
+import top.yukonga.miuix.kmp.icon.symbol.Tags
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 @Composable
@@ -99,27 +105,25 @@ fun HomePagerMiuix(
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
-    val blurActive = backdrop != null
     val wpTokens = LocalFolkWallpaperTokens.current
-    val barColor = if (blurActive || wpTokens != null) Color.Transparent else colorScheme.surface
     Scaffold(
         containerColor = if (wpTokens != null) Color.Transparent else colorScheme.surface,
         topBar = {
             TopBar(
                 scrollBehavior = scrollBehavior,
                 backdrop = backdrop,
-                barColor = barColor,
             )
         },
         popupHost = { },
-        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
+        contentWindowInsets = miuixPageHorizontalInsets()
     ) { innerPadding ->
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
                 modifier = Modifier
+                    .focusRestorer()
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection)
                     .padding(horizontal = 12.dp),
                 contentPadding = innerPadding,
@@ -251,22 +255,27 @@ private fun UpdateCard(
 private fun TopBar(
     scrollBehavior: ScrollBehavior,
     backdrop: LayerBackdrop?,
-    barColor: Color,
 ) {
+    val wpTokens = LocalFolkWallpaperTokens.current
     WallpaperChromeZone(
         edge = ChromeEdge.Top,
         progress = { scrollBehavior.state.collapsedFraction },
     ) {
-        BlurredBar(backdrop) {
-            TopAppBar(
-                color = barColor,
-                title = stringResource(R.string.app_name),
-                actions = {
-                    RebootListPopupMiuix()
-                },
-                scrollBehavior = scrollBehavior
-            )
-        }
+        GlassTopAppBar(
+            expandable = !shouldShowSplitPane(),
+            titleAlpha = LocalRailTitleAlpha.current,
+            backgroundAlpha = if (wpTokens != null) ({ 0f }) else ({ 1f }),
+            centerObstructionStart = LocalRailCenterObstructionStart.current(),
+            contentModifier = Modifier.miuixPageTopBarInsets(),
+            defaultWindowInsetsPadding = false,
+            backdrop = backdrop,
+            progressiveBlur = true,
+            title = stringResource(R.string.app_name),
+            actions = {
+                RebootListPopupMiuix()
+            },
+            scrollBehavior = scrollBehavior
+        )
     }
 }
 
@@ -317,14 +326,15 @@ private fun StatusCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val activeBaseColor = when {
-                        isDynamicColor -> colorScheme.secondaryContainer
+                        isDynamicColor -> colorScheme.secondaryContainerVariant
                         isInDarkTheme() -> Color(0xFF1A3825)
                         else -> Color(0xFFDFFAE4)
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.defaultColors(
-                            color = wpTokens?.let { activeBaseColor.copy(alpha = it.selection.alpha) } ?: activeBaseColor
+                            color = wpTokens?.let { activeBaseColor.copy(alpha = it.selection.alpha) } ?: activeBaseColor,
+                            contentColor = if (isDynamicColor) colorScheme.onSecondaryContainerVariant else colorScheme.onSurfaceContainer,
                         ),
                         onClick = {
                             if (!state.isLateLoadMode) {
@@ -456,7 +466,11 @@ private fun StatusCard(
 
             else -> {
                 Card(
-                    colors = defaultCardColors,
+                    colors = when {
+                        wpTokens != null -> defaultCardColors
+                        isDynamicColor -> CardDefaults.defaultColors(colorScheme.errorContainer, colorScheme.onErrorContainer)
+                        else -> CardDefaults.defaultColors()
+                    },
                     onClick = {
                         if (!state.isLateLoadMode) {
                             actions.onInstallClick()
@@ -467,13 +481,15 @@ private fun StatusCard(
                 ) {
                     BasicComponent(
                         title = stringResource(R.string.home_unsupported),
+                        titleColor = if (isDynamicColor) BasicComponentDefaults.titleColor(colorScheme.onErrorContainer) else BasicComponentDefaults.titleColor(),
                         summary = stringResource(R.string.home_unsupported_reason),
+                        summaryColor = if (isDynamicColor) BasicComponentDefaults.summaryColor(colorScheme.onErrorContainer) else BasicComponentDefaults.summaryColor(),
                         startAction = {
                             Icon(
                                 Icons.Rounded.ErrorOutline,
                                 stringResource(R.string.home_unsupported),
                                 modifier = Modifier.padding(end = 16.dp),
-                                tint = colorScheme.onBackground,
+                                tint = if (isDynamicColor) colorScheme.error else colorScheme.onBackground,
                             )
                         }
                     )
@@ -553,22 +569,22 @@ private fun InfoCard(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 InfoText(
-                    icon = Icons.Filled.Tag,
+                    icon = MiuixIcons.Symbol.Tags.toImageVector(weight = SymbolWeights.Medium),
                     title = stringResource(R.string.home_manager_version),
                     content = systemInfo.managerVersion,
                 )
                 InfoText(
-                    icon = Icons.Filled.DeveloperBoard,
+                    icon = MiuixIcons.Symbol.Processor.toImageVector(weight = SymbolWeights.Medium),
                     title = stringResource(R.string.home_kernel),
                     content = systemInfo.kernelVersion,
                 )
                 InfoText(
-                    icon = Icons.Filled.Smartphone,
+                    icon = MiuixIcons.Symbol.PhoneBackupRestore.toImageVector(weight = SymbolWeights.Medium),
                     title = stringResource(R.string.home_device_model),
                     content = systemInfo.deviceModel,
                 )
                 InfoText(
-                    icon = Icons.Filled.Fingerprint,
+                    icon = MiuixIcons.Symbol.FingerprintFacePassword.toImageVector(weight = SymbolWeights.Regular),
                     title = stringResource(R.string.home_fingerprint),
                     content = systemInfo.fingerprint,
                     bottomPadding = 0.dp,
@@ -581,12 +597,12 @@ private fun InfoCard(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 InfoText(
-                    icon = Icons.Filled.Security,
+                    icon = MiuixIcons.Symbol.Security2.toImageVector(weight = SymbolWeights.Medium),
                     title = stringResource(R.string.home_selinux_status),
                     content = selinuxDisplay,
                 )
                 InfoText(
-                    icon = Icons.Filled.FilterList,
+                    icon = MiuixIcons.Symbol.Filter.toImageVector(weight = SymbolWeights.Medium),
                     title = stringResource(R.string.home_seccomp_status),
                     content = seccompDisplay,
                     bottomPadding = 0.dp,

@@ -1,9 +1,9 @@
 package com.vorthas.yusu.ui.screen.settings
 
 import androidx.compose.runtime.Immutable
-import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
 import com.vorthas.yusu.ui.UiMode
+import com.vorthas.yusu.ui.theme.PaletteStyle
 
 @Immutable
 data class SettingsUiState(

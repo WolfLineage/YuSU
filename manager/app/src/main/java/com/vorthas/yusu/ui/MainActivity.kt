@@ -42,13 +42,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -56,9 +58,12 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainWidth
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -68,7 +73,6 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,9 +86,16 @@ import com.vorthas.yusu.media.SoundEffectManager
 import com.vorthas.yusu.ui.component.bottombar.BottomBar
 import com.vorthas.yusu.ui.component.bottombar.MainPagerState
 import com.vorthas.yusu.ui.component.bottombar.NavigationBadgeState
-import com.vorthas.yusu.ui.component.bottombar.SideRail
+import com.vorthas.yusu.ui.component.bottombar.NavigationRailMaterial
+import com.vorthas.yusu.ui.component.bottombar.NavigationRailMiuix
+import com.vorthas.yusu.ui.component.bottombar.WithMiuixPageRailInsets
 import com.vorthas.yusu.ui.component.bottombar.rememberMainPagerState
+import com.vorthas.yusu.ui.component.bottombar.rememberMaterialNavigationRailState
+import com.vorthas.yusu.ui.component.bottombar.rememberMiuixNavigationRailState
 import com.vorthas.yusu.ui.component.bottombar.useNavigationRail
+import com.vorthas.yusu.ui.component.dialog.GlassModalFocusHost
+import com.vorthas.yusu.ui.component.miuix.GlassMenuHost
+import com.vorthas.yusu.ui.component.miuix.GlassSearchRoute
 import com.vorthas.yusu.ui.component.rememberThemeImportRequest
 import com.vorthas.yusu.ui.navigation3.IntentDispatcher
 import com.vorthas.yusu.ui.navigation3.LocalNavigator
@@ -125,9 +136,9 @@ import com.vorthas.yusu.ui.theme.LocalEnableBlur
 import com.vorthas.yusu.ui.theme.LocalEnableFloatingBottomBar
 import com.vorthas.yusu.ui.theme.LocalEnableFloatingBottomBarBlur
 import com.vorthas.yusu.ui.theme.LocalEnableNavigationBadge
-import com.vorthas.yusu.ui.theme.LocalRailAnimating
 import com.vorthas.yusu.ui.theme.LocalModuleDescriptionMaxLines
 import com.vorthas.yusu.ui.theme.ThemeController
+import com.vorthas.yusu.ui.util.LocalPageBackdrop
 import com.vorthas.yusu.ui.util.getSuperuserCount
 import com.vorthas.yusu.ui.util.install
 import com.vorthas.yusu.ui.util.rememberBlurBackdrop
@@ -180,7 +191,6 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-
     @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -212,6 +222,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val viewModel = viewModel<MainActivityViewModel>()
+            val moduleViewModel = viewModel<ModuleViewModel>()
             // Upload picker mode: hand the selected file back to the calling app.
             // StartPick is dispatched through IntentDispatcher (covers cold + warm start).
             pickResultSender = { path ->
@@ -248,7 +259,7 @@ class MainActivity : ComponentActivity() {
                                 uri,
                                 contentResolver.getType(uri) ?: "application/octet-stream",
                             )
-                            .putExtra("yusu_source_path", path)
+                                .putExtra("yusu_source_path", path)
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
                         )
                         viewModel.endPick()
@@ -353,7 +364,6 @@ class MainActivity : ComponentActivity() {
                         ) + (result.exceptionOrNull()?.message?.let { ": $it" } ?: "")
                         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                     }
-                    IntentDispatcher(intentChannel = intentChannel, onThemeFile = importTheme)
                     val swipeDismiss = if (uiState.enableSwipeDismiss) {
                         if (LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) {
                             NavSwipeDirection.RightToLeft
@@ -370,15 +380,6 @@ class MainActivity : ComponentActivity() {
                     // Read here, not inside the NavDisplay builder: NavDisplay only rebuilds its entries
                     // (and their swipeDismiss) when the builder lambda changes, so it must capture the value.
                     val scriptRunSwipeDismiss = if (scriptRunBackEnabled) swipeDismiss else NavSwipeDirection.None
-                    val mainScreenEntry = @Composable {
-                        MainScreen(
-                            initialPage = selectedMainPage,
-                            pagerInterceptionMode = uiState.pagerInterceptionMode,
-                            onPageChanged = viewModel::setSelectedMainPage,
-                            enableFileManager = uiState.enableFileManager,
-                            enableTerminal = uiState.enableTerminal,
-                        )
-                    }
 
                     val wallpaperActive = LocalFolkWallpaperTokens.current != null
                     val videoWallpaperActive = isVideoWallpaperActive()
@@ -387,13 +388,25 @@ class MainActivity : ComponentActivity() {
                         UiMode.Miuix -> MiuixTheme.colorScheme.surface
                     }
                     val mainEntryHost: @Composable (Route) -> Unit = { key ->
-                        if (wallpaperActive && videoWallpaperActive) {
-                            val isTop = navigator.current() == key
-                            Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (isTop) 1f else 0f }) {
-                                mainScreenEntry()
+                        GlassSearchRoute(active = navigator.current() == key) {
+                            val body = @Composable {
+                                MainScreen(
+                                    initialPage = selectedMainPage,
+                                    moduleViewModel = moduleViewModel,
+                                    pagerInterceptionMode = uiState.pagerInterceptionMode,
+                                    onPageChanged = viewModel::setSelectedMainPage,
+                                    enableFileManager = uiState.enableFileManager,
+                                    enableTerminal = uiState.enableTerminal,
+                                )
                             }
-                        } else {
-                            mainScreenEntry()
+                            if (wallpaperActive && videoWallpaperActive) {
+                                val isTop = navigator.current() == key
+                                Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (isTop) 1f else 0f }) {
+                                    body()
+                                }
+                            } else {
+                                body()
+                            }
                         }
                     }
                     val secondaryEntryHost: @Composable (Route, @Composable () -> Unit) -> Unit = { key, body ->
@@ -425,9 +438,13 @@ class MainActivity : ComponentActivity() {
                                     else -> navigator.pop()
                                 }
                             }) {
-                            entry<Route.Main>(swipeDismiss = swipeDismiss) { mainEntryHost(Route.Main) }
+                            entry<Route.Main>(swipeDismiss = swipeDismiss) { mainEntryHost(it) }
                             entry<Route.About>(swipeDismiss = swipeDismiss) { secondaryEntryHost(Route.About) { AboutScreen() } }
-                            entry<Route.Sulog>(swipeDismiss = swipeDismiss) { secondaryEntryHost(Route.Sulog) { SulogScreen() } }
+                            entry<Route.Sulog>(swipeDismiss = swipeDismiss) { key ->
+                                GlassSearchRoute(active = navigator.current() == key) {
+                                    secondaryEntryHost(key) { SulogScreen() }
+                                }
+                            }
                             entry<Route.Susfs>(swipeDismiss = swipeDismiss) { secondaryEntryHost(Route.Susfs) { SusfsScreen() } }
                             entry<Route.ColorPalette>(swipeDismiss = swipeDismiss) { secondaryEntryHost(Route.ColorPalette) { ColorPaletteScreen() } }
                             entry<Route.ThemeStore>(swipeDismiss = swipeDismiss) { secondaryEntryHost(Route.ThemeStore) { ThemeStoreScreen() } }
@@ -437,8 +454,19 @@ class MainActivity : ComponentActivity() {
                             entry<Route.AppProfileTemplate>(swipeDismiss = swipeDismiss) { secondaryEntryHost(Route.AppProfileTemplate) { AppProfileTemplateScreen() } }
                             entry<Route.TemplateEditor>(swipeDismiss = swipeDismiss) { key -> secondaryEntryHost(key) { TemplateEditorScreen(key.template, key.readOnly) } }
                             entry<Route.AppProfile>(swipeDismiss = swipeDismiss) { key -> secondaryEntryHost(key) { AppProfileScreen(key.uid) } }
-                            entry<Route.ModuleRepo>(swipeDismiss = swipeDismiss) { secondaryEntryHost(Route.ModuleRepo) { ModuleRepoScreen() } }
-                            entry<Route.ModuleRepoDetail>(swipeDismiss = swipeDismiss) { key -> secondaryEntryHost(key) { ModuleRepoDetailScreen(key.module) } }
+                            entry<Route.ModuleRepo>(swipeDismiss = swipeDismiss) { key ->
+                                GlassSearchRoute(active = navigator.current() == key) {
+                                    secondaryEntryHost(key) { ModuleRepoScreen(moduleViewModel) }
+                                }
+                            }
+                            entry<Route.ModuleRepoDetail>(swipeDismiss = swipeDismiss) { key ->
+                                secondaryEntryHost(key) {
+                                    ModuleRepoDetailScreen(
+                                        key.module,
+                                        moduleViewModel
+                                    )
+                                }
+                            }
                             entry<Route.Install>(swipeDismiss = swipeDismiss) { secondaryEntryHost(Route.Install) { InstallScreen() } }
                             entry<Route.Flash>(swipeDismiss = if (flashBackEnabled) swipeDismiss else NavSwipeDirection.None) { key ->
                                 secondaryEntryHost(key) {
@@ -446,6 +474,10 @@ class MainActivity : ComponentActivity() {
                                         key.flashIt,
                                         onBackEnabledChange = { enabled ->
                                             if (navigator.current() == key) flashBackEnabled = enabled
+                                        },
+                                        onModuleFlashFinished = {
+                                            moduleViewModel.markNeedRefresh()
+                                            moduleViewModel.fetchModuleList()
                                         },
                                     )
                                 }
@@ -510,10 +542,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            entry<Route.Home>(swipeDismiss = swipeDismiss) { mainEntryHost(Route.Home) }
-                            entry<Route.SuperUser>(swipeDismiss = swipeDismiss) { mainEntryHost(Route.SuperUser) }
-                            entry<Route.Module>(swipeDismiss = swipeDismiss) { mainEntryHost(Route.Module) }
-                            entry<Route.Settings>(swipeDismiss = swipeDismiss) { mainEntryHost(Route.Settings) }
+                            entry<Route.Home>(swipeDismiss = swipeDismiss) { mainEntryHost(it) }
+                            entry<Route.SuperUser>(swipeDismiss = swipeDismiss) { mainEntryHost(it) }
+                            entry<Route.Module>(swipeDismiss = swipeDismiss) { mainEntryHost(it) }
+                            entry<Route.Settings>(swipeDismiss = swipeDismiss) { mainEntryHost(it) }
                         }
                     }
 
@@ -528,15 +560,32 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainer
                                 }
-                            ) { navDisplay() }
+                            ) {
+                                IntentDispatcher(intentChannel = intentChannel, onThemeFile = importTheme)
+                                navDisplay()
+                            }
 
-                            UiMode.Miuix -> Scaffold(
-                                containerColor = if (wallpaperActive) {
-                                    Color.Transparent
-                                } else {
-                                    MiuixTheme.colorScheme.surface
+                            UiMode.Miuix -> {
+                                val pageBackdrop = rememberBlurBackdrop(uiState.enableBlur)
+                                Scaffold(
+                                    containerColor = if (wallpaperActive) {
+                                        Color.Transparent
+                                    } else {
+                                        MiuixTheme.colorScheme.surface
+                                    }
+                                ) {
+                                    CompositionLocalProvider(LocalPageBackdrop provides pageBackdrop) {
+                                        GlassModalFocusHost(activeDestination = navigator.current()) {
+                                            IntentDispatcher(intentChannel = intentChannel, onThemeFile = importTheme)
+                                            GlassMenuHost {
+                                                Box(Modifier.then(if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier)) {
+                                                    navDisplay()
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            ) { navDisplay() }
+                            }
                         }
                     }
                     SideEffect { contentReady = true }
@@ -555,7 +604,7 @@ class MainActivity : ComponentActivity() {
 val LocalMainPagerState = staticCompositionLocalOf<MainPagerState> { error("LocalMainPagerState not provided") }
 
 /** The activity-scoped ViewModel, shared across NavDisplay entries for external file opens. */
-val LocalActivityViewModel = staticCompositionLocalOf<com.vorthas.yusu.ui.viewmodel.MainActivityViewModel> {
+val LocalActivityViewModel = staticCompositionLocalOf<MainActivityViewModel> {
     error("LocalActivityViewModel not provided")
 }
 
@@ -566,21 +615,40 @@ val LocalPickResult = staticCompositionLocalOf<(String?) -> Unit> { {} }
 @Composable
 fun MainScreen(
     initialPage: Int = 0,
-    pagerInterceptionMode: Int = PagerInterceptionMode.CrossAxisInterceptor.ordinal,
+    moduleViewModel: ModuleViewModel,
+    pagerInterceptionMode: Int = PagerInterceptionMode.CrossAxis.ordinal,
     onPageChanged: (Int) -> Unit = {},
     enableFileManager: Boolean = true,
     enableTerminal: Boolean = true,
 ) {
     val navController = LocalNavigator.current
-    val context = LocalContext.current
     val enableBlur = LocalEnableBlur.current
     val enableFloatingBottomBar = LocalEnableFloatingBottomBar.current
     val enableFloatingBottomBarBlur = LocalEnableFloatingBottomBarBlur.current
     val useNavigationRail = useNavigationRail(enableFloatingBottomBar)
+    val uiMode = LocalUiMode.current
+    val isFullFeatured = Natives.isFullFeatured()
+    val glassRailState = if (useNavigationRail && uiMode == UiMode.Miuix && isFullFeatured) {
+        rememberMiuixNavigationRailState()
+    } else {
+        null
+    }
+    val materialRailState = if (useNavigationRail && uiMode == UiMode.Material && isFullFeatured) {
+        rememberMaterialNavigationRailState()
+    } else {
+        null
+    }
+    val railAnimating: (() -> Boolean)? = remember(glassRailState, materialRailState) {
+        when {
+            glassRailState != null -> ({ glassRailState.progress != if (glassRailState.expanded) 1f else 0f })
+            materialRailState != null -> ({ materialRailState.isAnimating })
+            else -> null
+        }
+    }
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { MainPagerConfig.PAGE_COUNT })
     val mainPagerState = rememberMainPagerState(
         pagerState = pagerState,
-        animatePageChanges = !useNavigationRail,
+        animatePageChanges = { glassRailState?.let { !it.expanded } ?: !useNavigationRail },
     )
     // External "Open with": jump to the file-manager tab even if the main screen
     // was already composed on another tab. Key on the request seq so repeated
@@ -593,17 +661,17 @@ fun MainScreen(
         if (revealSeq > 0 && enableFileManager) {
             // Snap instead of spring-animating: on cold external opens the animated
             // transition gets cancelled by recomposition and leaves the pager on page 0.
-            mainPagerState.snapToPage(com.vorthas.yusu.ui.viewmodel.MainActivityViewModel.FILE_MANAGER_PAGE)
+            mainPagerState.snapToPage(MainActivityViewModel.FILE_MANAGER_PAGE)
         }
     }
-    val isFullFeatured = Natives.isFullFeatured()
-    val pagerMode = PagerInterceptionMode.Native
-    val interceptPagerGestures = pagerMode == PagerInterceptionMode.CrossAxisInterceptor
+    val pagerMode = PagerInterceptionMode.entries.getOrElse(pagerInterceptionMode) {
+        PagerInterceptionMode.Native
+    }
+    val interceptPagerGestures = pagerMode == PagerInterceptionMode.CrossAxis
     var userScrollEnabled by remember(isFullFeatured) { mutableStateOf(isFullFeatured) }
 
     val enableNavigationBadge = LocalEnableNavigationBadge.current
     val badgeEnabled = enableNavigationBadge && isFullFeatured
-    val moduleViewModel = viewModel<ModuleViewModel>()
     val moduleUiState by moduleViewModel.uiState.collectAsStateWithLifecycle()
 
     val superUserViewModel = viewModel<SuperUserViewModel>()
@@ -613,31 +681,24 @@ fun MainScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(0)
 
-    var startupPreloadStarted by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(isFullFeatured) {
-        if (!isFullFeatured || startupPreloadStarted) {
-            return@LaunchedEffect
-        }
-
-        moduleViewModel.initializePreferences()
-        val moduleState = moduleViewModel.uiState.value
-        if (!moduleState.hasLoaded) {
-            if (!moduleState.isRefreshing) moduleViewModel.fetchModuleList()
-            moduleViewModel.uiState.first { it.hasLoaded }
-        }
-        moduleViewModel.syncModuleUpdateInfo(moduleViewModel.uiState.value.modules)
-
-        val superUserState = superUserViewModel.uiState.value
-        if (!superUserState.hasLoaded) {
-            superUserViewModel.initializePreferences()
-            if (superUserState.isRefreshing) {
-                superUserViewModel.uiState.first { it.hasLoaded }
-            } else {
-                superUserViewModel.loadAppList().join()
+    LifecycleResumeEffect(isFullFeatured, moduleViewModel) {
+        if (isFullFeatured) {
+            val state = moduleViewModel.uiState.value
+            if (!state.hasLoaded && !state.isRefreshing) {
+                moduleViewModel.fetchModuleList()
             }
         }
+        onPauseOrDispose {}
+    }
 
-        startupPreloadStarted = true
+    LaunchedEffect(isFullFeatured, superUserViewModel) {
+        if (isFullFeatured) {
+            val state = superUserViewModel.uiState.value
+            if (!state.hasLoaded && !state.isRefreshing) {
+                superUserViewModel.initializePreferences()
+                superUserViewModel.loadAppList()
+            }
+        }
     }
 
     // Loading the app list just for a badge is too expensive; read the kernel allowlist instead.
@@ -655,14 +716,13 @@ fun MainScreen(
     } else {
         NavigationBadgeState()
     }
-    val uiMode = LocalUiMode.current
     val wallpaperActive = LocalFolkWallpaperTokens.current != null
     val videoWallpaperActive = isVideoWallpaperActive()
     val surfaceColor = when (uiMode) {
         UiMode.Material -> MaterialTheme.colorScheme.surface // Blur is not used in Material, this is just a placeholder
         UiMode.Miuix -> MiuixTheme.colorScheme.surface
     }
-    val blurBackdrop = rememberBlurBackdrop(enableBlur)
+    val blurBackdrop = rememberBlurBackdrop(uiMode == UiMode.Miuix && enableBlur && !useNavigationRail && !enableFloatingBottomBar)
 
     val backdrop = rememberLayerBackdrop {
         if (!wallpaperActive) {
@@ -683,7 +743,7 @@ fun MainScreen(
     LaunchedEffect(Unit) {
         com.vorthas.yusu.ui.screen.terminal.TerminalCommandBus.executionClosed.collect {
             mainPagerState.animateToPage(
-                com.vorthas.yusu.ui.viewmodel.MainActivityViewModel.FILE_MANAGER_PAGE,
+                MainActivityViewModel.FILE_MANAGER_PAGE,
             )
         }
     }
@@ -693,6 +753,10 @@ fun MainScreen(
         LocalMainPagerState provides mainPagerState
     ) {
         val contentReady = rememberContentReady()
+        val pagerFlingBehavior = flingBehavior(
+            state = mainPagerState.pagerState,
+            snapAnimationSpec = PagerNavigationSpringSpec,
+        )
         val pagerContent = @Composable { bottomInnerPadding: Dp ->
             Box(
                 modifier = Modifier
@@ -711,8 +775,10 @@ fun MainScreen(
                 }
                 HorizontalPager(
                     modifier = Modifier
+                        .then(if (uiMode == UiMode.Miuix) Modifier.focusRestorer() else Modifier)
                         .pagerGestureOverride(
                             pagerState = mainPagerState.pagerState,
+                            flingBehavior = pagerFlingBehavior,
                             mode = pagerMode,
                             enabled = userScrollEnabled,
                         ),
@@ -728,32 +794,31 @@ fun MainScreen(
                             orientation = androidx.compose.foundation.gestures.Orientation.Horizontal,
                         )
                     },
-                    flingBehavior = flingBehavior(
-                        state = mainPagerState.pagerState,
-                        snapAnimationSpec = PagerNavigationSpringSpec,
-                    ),
+                    flingBehavior = pagerFlingBehavior,
                 ) { page ->
                     val isCurrentPage = page == settledPage
-                    when (page) {
-                        0 -> if (contentReady || isCurrentPage) HomePager(navController, bottomInnerPadding, isCurrentPage)
-                        1 -> if (contentReady || isCurrentPage) SuperUserPager(navController, bottomInnerPadding, isCurrentPage)
-                        2 -> if (contentReady || isCurrentPage) ModulePager(bottomInnerPadding, isCurrentPage)
-                        3 -> if (contentReady || isCurrentPage) {
-                            if (enableFileManager) {
-                                FileManagerScreen(
-                                    bottomPadding = bottomInnerPadding,
-                                    usePendingReveal = true,
-                                    pickMode = pickMode,
-                                    onPick = onPick,
-                                    onRunScript = { command ->
-                                        navController.push(Route.Terminal(initialCommand = command))
-                                    },
-                                )
-                            } else {
-                                DisabledFeaturePage()
+                    MainPagerPage(page, uiMode, railAnimating) {
+                        when (page) {
+                            0 -> if (contentReady || isCurrentPage) HomePager(navController, bottomInnerPadding, isCurrentPage)
+                            1 -> if (contentReady || isCurrentPage) SuperUserPager(navController, bottomInnerPadding, isCurrentPage)
+                            2 -> if (contentReady || isCurrentPage) ModulePager(bottomInnerPadding, isCurrentPage, moduleViewModel)
+                            3 -> if (contentReady || isCurrentPage) {
+                                if (enableFileManager) {
+                                    FileManagerScreen(
+                                        bottomPadding = bottomInnerPadding,
+                                        usePendingReveal = true,
+                                        pickMode = pickMode,
+                                        onPick = onPick,
+                                        onRunScript = { command ->
+                                            navController.push(Route.Terminal(initialCommand = command))
+                                        },
+                                    )
+                                } else {
+                                    DisabledFeaturePage()
+                                }
                             }
+                            4 -> if (contentReady || isCurrentPage) SettingPager(navController, bottomInnerPadding, isCurrentPage)
                         }
-                        4 -> if (contentReady || isCurrentPage) SettingPager(navController, bottomInnerPadding, isCurrentPage)
                     }
                 }
             }
@@ -774,9 +839,6 @@ fun MainScreen(
             val startInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
                 .only(WindowInsetsSides.Start)
             val navBarBottomPadding = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
-            // Shared with page-level BlurredBar: skip the costly blur shader while the
-            // rail morphs, without disabling the rail's expand/collapse itself.
-            val railAnimating = remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -785,13 +847,19 @@ fun MainScreen(
                 if (wallpaperActive && !videoWallpaperActive) {
                     WallpaperBackgroundLayer()
                 }
-                CompositionLocalProvider(LocalRailAnimating provides railAnimating) {
-                    when (uiMode) {
+                when (uiMode) {
                     UiMode.Material -> androidx.compose.material3.Scaffold(
                         containerColor = materialContainerColor
                     ) {
                         Row {
-                            SideRail(navigationBadge, enableFileManager, enableTerminal)
+                            if (materialRailState != null) {
+                                NavigationRailMaterial(
+                                    navigationBadge = navigationBadge,
+                                    state = materialRailState,
+                                    enableFileManager = enableFileManager,
+                                    enableTerminal = enableTerminal,
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -802,20 +870,24 @@ fun MainScreen(
                         }
                     }
 
-                    UiMode.Miuix -> Scaffold(containerColor = miuixContainerColor) { _ ->
-                        Row {
-                            SideRail(navigationBadge, enableFileManager, enableTerminal)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .consumeWindowInsets(startInsets)
+                    UiMode.Miuix -> Scaffold(
+                        containerColor = miuixContainerColor,
+                        popupHost = {},
+                    ) { _ ->
+                        if (glassRailState != null) {
+                            NavigationRailMiuix(
+                                navigationBadge = navigationBadge,
+                                state = glassRailState,
+                                enableFileManager = enableFileManager,
+                                enableTerminal = enableTerminal,
                             ) {
                                 pagerContent(navBarBottomPadding)
                             }
+                        } else {
+                            pagerContent(navBarBottomPadding)
                         }
                     }
                 }
-                } // CompositionLocalProvider(LocalRailAnimating)
             }
         } else {
             val bottomBar = @Composable {
@@ -848,7 +920,8 @@ fun MainScreen(
 
                     UiMode.Miuix -> Scaffold(
                         bottomBar = bottomBar,
-                        containerColor = miuixContainerColor
+                        containerColor = miuixContainerColor,
+                        popupHost = {},
                     ) { innerPadding ->
                         pagerContent(innerPadding.calculateBottomPadding())
                     }
@@ -858,6 +931,47 @@ fun MainScreen(
     }
 }
 
+@Composable
+private fun MainPagerPage(
+    page: Int,
+    uiMode: UiMode,
+    railAnimating: (() -> Boolean)?,
+    content: @Composable () -> Unit,
+) {
+    if (railAnimating == null) {
+        content()
+        return
+    }
+
+    val pagerState = LocalMainPagerState.current.pagerState
+    val freeze = remember(pagerState, page, railAnimating) {
+        derivedStateOf {
+            kotlin.math.abs(page - pagerState.currentPage - pagerState.currentPageOffsetFraction) >= 1f && railAnimating()
+        }
+    }
+    // Update preloaded pages at rest, before the next swipe can expose their old layout.
+    val shouldFreeze = remember(freeze) { { freeze.value } }
+    when (uiMode) {
+        UiMode.Miuix -> WithMiuixPageRailInsets(shouldFreeze, content)
+        UiMode.Material -> Box(remember(shouldFreeze) { Modifier.keepPageWidthWhileFrozen(shouldFreeze) }) { content() }
+    }
+}
+
+private fun Modifier.keepPageWidthWhileFrozen(freeze: () -> Boolean): Modifier {
+    var lastWidth: Constraints? = null
+    return clipToBounds().layout { measurable, constraints ->
+        val held = lastWidth
+        val used = if (freeze() && held != null) {
+            constraints.copy(minWidth = held.minWidth, maxWidth = held.maxWidth)
+        } else {
+            constraints.also { lastWidth = it }
+        }
+        val placeable = measurable.measure(used)
+        layout(constraints.constrainWidth(placeable.width), placeable.height) {
+            placeable.placeRelative(0, 0)
+        }
+    }
+}
 
 @Composable
 private fun NavEntryBackdrop(
