@@ -2,6 +2,8 @@ use std::os::fd::RawFd;
 
 use anyhow::Result;
 
+use crate::ksu_uapi;
+
 pub use ksu_core::supercall::{
     FeatureState, check_kernel_fastbootd, check_kernel_safemode, claim_inherited_driver_fd,
     ensure_uapi_version_matched, get_info, get_version, is_late_load, is_lkm, is_preinit_supported,
