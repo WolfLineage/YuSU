@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -249,6 +250,9 @@ fun InstalledAppsScreen(targetDir: String? = null) {
                 }
             }
         }
+        IconButton(onClick = { viewModel.setShowFakeUninstalls(true) }) {
+            Icon(Icons.Filled.VisibilityOff, contentDescription = "已隐藏应用", tint = appTextColor())
+        }
         IconButton(onClick = viewModel::refresh) {
             Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = appTextColor())
         }
@@ -343,6 +347,7 @@ fun InstalledAppsScreen(targetDir: String? = null) {
             onUninstall = { keepData, updatesOnly ->
                 viewModel.uninstallSingle(app, keepData = keepData, uninstallUpdatesOnly = updatesOnly)
             },
+            onFakeUninstall = { viewModel.fakeUninstall(app) },
         )
     }
 
@@ -387,6 +392,57 @@ fun InstalledAppsScreen(targetDir: String? = null) {
                 TextButton(onClick = { batchUninstallConfirm = false }) {
                     Text("取消", color = appMutedColor())
                 }
+            },
+        )
+    }
+
+    if (state.showFakeUninstalls) {
+        AlertDialog(
+            onDismissRequest = { viewModel.setShowFakeUninstalls(false) },
+            containerColor = appDialogSurface(),
+            titleContentColor = appTextColor(),
+            textContentColor = appTextColor(),
+            title = { Text("已隐藏应用") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "以下应用已从系统移除但数据完好，可随时还原。",
+                        color = appMutedColor(),
+                        fontSize = 12.sp,
+                    )
+                    if (state.fakeUninstalls.isEmpty()) {
+                        Text("暂无已隐藏的应用", color = appMutedColor(), fontSize = 13.sp)
+                    }
+                    state.fakeUninstalls.forEach { record ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(record.label, color = appTextColor(), fontSize = 14.sp)
+                                Text(
+                                    "${record.packageName} · User ${record.userId} · ${record.versionName}",
+                                    color = appMutedColor(),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(onClick = { viewModel.restoreFakeUninstall(record) }) {
+                                Text("还原", color = appPrimaryColor())
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.setShowFakeUninstalls(false) }) { Text("关闭") }
             },
         )
     }
@@ -714,6 +770,7 @@ private fun InstalledAppDetailDialog(
     onToggleFreeze: () -> Unit,
     onClearStorage: (Boolean) -> Unit,
     onUninstall: (Boolean, Boolean) -> Unit,
+    onFakeUninstall: () -> Unit,
 ) {
     val context = LocalContext.current
     val textColor = appTextColor()
@@ -722,6 +779,7 @@ private fun InstalledAppDetailDialog(
 
     var confirmUninstall by remember { mutableStateOf(false) }
     var keepDataOnUninstall by remember { mutableStateOf(false) }
+    var confirmFakeUninstall by remember { mutableStateOf(false) }
     var confirmClearData by remember { mutableStateOf(false) }
     var showPermissions by remember { mutableStateOf(false) }
 
@@ -810,6 +868,9 @@ private fun InstalledAppDetailDialog(
                     }
                     ActionChipBtn(Icons.Filled.Delete, "卸载", Color(0xFFE53935)) {
                         confirmUninstall = true
+                    }
+                    ActionChipBtn(Icons.Filled.VisibilityOff, "伪卸载", Color(0xFF6A1B9A)) {
+                        confirmFakeUninstall = true
                     }
                 }
 
@@ -1061,6 +1122,44 @@ private fun InstalledAppDetailDialog(
                 }
             },
             dismissButton = null,
+        )
+    }
+
+    if (confirmFakeUninstall) {
+        AlertDialog(
+            onDismissRequest = { confirmFakeUninstall = false },
+            containerColor = appDialogSurface(),
+            titleContentColor = textColor,
+            textContentColor = textColor,
+            title = { Text("伪卸载 ${entry.label}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "应用将从启动器、系统设置和包列表中消失，效果与卸载一致；应用数据完整保留，并备份安装包以便之后还原。",
+                        color = textColor,
+                        fontSize = 13.sp,
+                    )
+                    Text("包名：${entry.packageName}", color = mutedColor, fontSize = 12.sp)
+                    if (entry.isSystem) {
+                        Text(
+                            "系统内置应用不支持伪卸载，请使用冻结功能。",
+                            color = Color(0xFFE53935),
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmFakeUninstall = false
+                    onFakeUninstall()
+                }) {
+                    Text("伪卸载", color = Color(0xFF6A1B9A), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmFakeUninstall = false }) { Text("取消", color = mutedColor) }
+            },
         )
     }
 

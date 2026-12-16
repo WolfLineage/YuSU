@@ -15,6 +15,9 @@ data class FileClipboard(
 
 enum class FileOperationKind { EXTRACT, COMPRESS }
 
+/** MT-style choice when a copy/move destination already exists. */
+enum class ConflictPolicy { OVERWRITE, SKIP, RENAME }
+
 /**
  * A long-running file operation shown as a blocking, labelled progress overlay.
  * [current]/[total] are 1-based when known; [current] = 0 means indeterminate.
@@ -56,6 +59,10 @@ data class FileManagerUiState(
     /** Non-null while extraction runs; drives the visible "extracting" overlay. */
     val operation: FileOperation? = null,
     val clipboard: FileClipboard? = null,
+    /** Name of the destination currently waiting for a conflict decision. */
+    val pendingConflict: String? = null,
+    /** How many destinations still need a decision (including the current one). */
+    val conflictRemaining: Int = 0,
     val canBack: List<Boolean> = listOf(false, false),
     val canForward: List<Boolean> = listOf(false, false),
     val message: String? = null,
@@ -84,6 +91,9 @@ data class FileManagerActions(
     val onMove: () -> Unit,
     val onTransfer: (Boolean) -> Unit,
     val onPaste: () -> Unit,
+    /** [applyToAll] applies the policy to every remaining conflict. */
+    val onResolveConflict: (ConflictPolicy, Boolean) -> Unit = { _, _ -> },
+    val onCancelConflict: () -> Unit = {},
     val onSelectAll: () -> Unit,
     val onInvertSelection: () -> Unit,
     val onCycleSort: () -> Unit,

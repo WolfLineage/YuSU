@@ -3,6 +3,8 @@ package com.vorthas.yusu.ui.screen.installedapps
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.vorthas.yusu.data.filemanager.FakeUninstallRecord
+import com.vorthas.yusu.data.filemanager.FakeUninstallRepository
 import com.vorthas.yusu.data.filemanager.InstalledAppDetails
 import com.vorthas.yusu.data.filemanager.InstalledAppEntry
 import com.vorthas.yusu.data.filemanager.InstalledAppRepository
@@ -40,6 +42,9 @@ data class InstalledAppsUiState(
     val activeExtraDetails: InstalledAppDetails? = null,
     val detailLoading: Boolean = false,
     val lastExtractedPath: String? = null,
+    /** Apps removed via fake-uninstall and waiting to be restored. */
+    val fakeUninstalls: List<FakeUninstallRecord> = emptyList(),
+    val showFakeUninstalls: Boolean = false,
     val message: String? = null,
 ) {
     val visibleList: List<InstalledAppEntry>
@@ -303,6 +308,51 @@ class InstalledAppsViewModel : ViewModel() {
                 )
             }
             refresh()
+        }
+    }
+
+    fun loadFakeUninstalls() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val records = runCatching { FakeUninstallRepository.list() }.getOrDefault(emptyList())
+            _state.update { it.copy(fakeUninstalls = records) }
+        }
+    }
+
+    fun setShowFakeUninstalls(show: Boolean) {
+        _state.update { it.copy(showFakeUninstalls = show) }
+        if (show) loadFakeUninstalls()
+    }
+
+    /** Remove the app from the package manager while keeping its data and a restore backup. */
+    fun fakeUninstall(entry: InstalledAppEntry) {
+        viewModelScope.launch {
+            _state.update { it.copy(busyLabel = "正在伪卸载 ${entry.label}…") }
+            FakeUninstallRepository.hide(entry).fold(
+                onSuccess = { msg ->
+                    _state.update { it.copy(busyLabel = null, activeDetail = null, message = msg) }
+                    refresh()
+                    loadFakeUninstalls()
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(busyLabel = null, message = "伪卸载失败：${err.message}") }
+                },
+            )
+        }
+    }
+
+    fun restoreFakeUninstall(record: FakeUninstallRecord) {
+        viewModelScope.launch {
+            _state.update { it.copy(busyLabel = "正在还原 ${record.label}…") }
+            FakeUninstallRepository.restore(record).fold(
+                onSuccess = { msg ->
+                    _state.update { it.copy(busyLabel = null, message = msg) }
+                    refresh()
+                    loadFakeUninstalls()
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(busyLabel = null, message = "还原失败：${err.message}") }
+                },
+            )
         }
     }
 

@@ -3,11 +3,14 @@ package com.vorthas.yusu.ui.screen.filemanager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -64,6 +67,7 @@ fun FileManagerScreen(
     val pendingReveal by activityViewModel.pendingRevealPath.collectAsStateWithLifecycle()
     // Triple(pane, realOrExtractedPath, displayPath)
     var apkDialogTarget by remember { mutableStateOf<Triple<Int, String, String>?>(null) }
+    var conflictApplyAll by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         PackageIconResolver.ensureLoaded()
@@ -254,6 +258,8 @@ fun FileManagerScreen(
         onMove = viewModel::move,
         onTransfer = { move -> viewModel.transfer(move) },
         onPaste = viewModel::paste,
+        onResolveConflict = { policy, applyToAll -> viewModel.resolveConflict(policy, applyToAll) },
+        onCancelConflict = viewModel::cancelConflict,
         onSelectAll = viewModel::selectAll,
         onInvertSelection = viewModel::invertSelection,
         onCycleSort = viewModel::cycleSort,
@@ -305,6 +311,43 @@ fun FileManagerScreen(
     when (uiMode) {
         UiMode.Miuix -> FileManagerScreenMiuix(state, actions, bottomPadding, onRunScript)
         UiMode.Material -> FileManagerScreenMaterial(state, actions, bottomPadding, onRunScript)
+    }
+
+    // MT-style conflict dialog: never silently overwrite an existing destination.
+    LaunchedEffect(state.pendingConflict) {
+        if (state.pendingConflict == null) conflictApplyAll = false
+    }
+    state.pendingConflict?.let { name ->
+        AlertDialog(
+            onDismissRequest = actions.onCancelConflict,
+            title = { Text("目标已存在") },
+            text = {
+                Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
+                    Text("“$name” 已存在于目标目录。${state.conflictRemaining} 个冲突待处理。")
+                    Text("选择处理方式，或勾选“应用到全部剩余项”。", style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = conflictApplyAll, onCheckedChange = { conflictApplyAll = it })
+                        Text("应用到全部剩余项", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.OVERWRITE, conflictApplyAll) }) {
+                    Text("覆盖")
+                }
+            },
+            dismissButton = {
+                Column {
+                    TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.RENAME, conflictApplyAll) }) {
+                        Text("重命名")
+                    }
+                    TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.SKIP, conflictApplyAll) }) {
+                        Text("跳过")
+                    }
+                    TextButton(onClick = actions.onCancelConflict) { Text("取消") }
+                }
+            },
+        )
     }
 
     apkDialogTarget?.let { (targetPane, realPath, displayPath) ->

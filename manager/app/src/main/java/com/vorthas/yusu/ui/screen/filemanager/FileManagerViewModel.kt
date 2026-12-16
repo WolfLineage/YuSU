@@ -44,6 +44,20 @@ class FileManagerViewModel : ViewModel() {
     private val bookmarks = BookmarkRepository(ksuApp)
     private val homePaths = HomePathRepository(ksuApp)
 
+    /** Copy/move paused while the user chooses how to resolve name collisions. */
+    private data class PendingTransfer(
+        val paths: List<String>,
+        val sourcePane: Int,
+        val destPath: String,
+        val destPane: Int,
+        val move: Boolean,
+        val clearClipboard: Boolean,
+        val conflicts: List<String>,
+        val decisions: MutableMap<String, ConflictPolicy> = mutableMapOf(),
+    )
+
+    private var pendingTransfer: PendingTransfer? = null
+
     init {
         // Default to the configured home directory for each pane independently.
         val initialLeft = homePaths.get(0) ?: FileManagerRepository.defaultLeft()
@@ -725,15 +739,84 @@ class FileManagerViewModel : ViewModel() {
             return
         }
 
-        // Case 4: Normal directory -> Normal directory
+        // Case 4: Normal directory -> Normal directory. MT Manager asks before
+        // overwriting instead of silently replacing an existing file/folder.
+        val conflicts = paths.filter { path ->
+            FileManagerRepository.exists(FileManagerRepository.joinPath(destPath, path.substringAfterLast('/')))
+        }
+        if (conflicts.isNotEmpty()) {
+            pendingTransfer = PendingTransfer(
+                paths, sourcePane, destPath, destPane, move, clearClipboard, conflicts
+            )
+            showNextConflict()
+            return
+        }
+        finishNormalTransfer(paths, sourcePane, destPath, destPane, move, clearClipboard, emptyMap())
+    }
+
+    private fun showNextConflict() {
+        val pending = pendingTransfer ?: return
+        val next = pending.conflicts.firstOrNull { !pending.decisions.containsKey(it) }
+        _state.update {
+            it.copy(
+                pendingConflict = next?.substringAfterLast('/'),
+                conflictRemaining = pending.conflicts.size - pending.decisions.size,
+            )
+        }
+    }
+
+    /** Resolve one (or, with [applyToAll], every remaining) name collision. */
+    fun resolveConflict(policy: ConflictPolicy, applyToAll: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        val pending = pendingTransfer ?: return@launch
+        val current = pending.conflicts.firstOrNull { !pending.decisions.containsKey(it) } ?: return@launch
+        pending.decisions[current] = policy
+        if (applyToAll) pending.conflicts.forEach { pending.decisions.putIfAbsent(it, policy) }
+        if (pending.decisions.size < pending.conflicts.size) {
+            showNextConflict()
+            return@launch
+        }
+        pendingTransfer = null
+        _state.update { it.copy(pendingConflict = null, conflictRemaining = 0) }
+        finishNormalTransfer(
+            pending.paths, pending.sourcePane, pending.destPath, pending.destPane,
+            pending.move, pending.clearClipboard, pending.decisions,
+        )
+    }
+
+    fun cancelConflict() {
+        pendingTransfer = null
+        _state.update { it.copy(pendingConflict = null, conflictRemaining = 0) }
+        message("已取消操作")
+    }
+
+    private fun finishNormalTransfer(
+        paths: List<String>,
+        sourcePane: Int,
+        destPath: String,
+        destPane: Int,
+        move: Boolean,
+        clearClipboard: Boolean,
+        decisions: Map<String, ConflictPolicy>,
+    ) {
+        var skipped = 0
         val errors = paths.mapNotNull { path ->
+            if (decisions[path] == ConflictPolicy.SKIP) {
+                skipped++
+                return@mapNotNull null
+            }
             val target = FileManagerRepository.joinPath(destPath, path.substringAfterLast('/'))
+            val finalTarget = if (decisions[path] == ConflictPolicy.RENAME) {
+                FileManagerRepository.uniqueDestination(target)
+            } else target
             runCatching {
-                if (move) FileManagerRepository.move(path, target) else FileManagerRepository.copy(path, target)
+                if (move) FileManagerRepository.move(path, finalTarget)
+                else FileManagerRepository.copy(path, finalTarget)
             }.getOrElse { it.message }
         }
+        val verb = if (move) "移动" else "复制"
+        val suffix = if (skipped > 0) "（跳过 $skipped 项）" else ""
         message(
-            if (errors.isEmpty()) "${if (move) "Moved" else "Copied"} ${paths.size} item(s) → $destPath"
+            if (errors.isEmpty()) "已$verb ${paths.size - skipped} 项 → $destPath$suffix"
             else errors.first()
         )
         clearSelection(sourcePane)

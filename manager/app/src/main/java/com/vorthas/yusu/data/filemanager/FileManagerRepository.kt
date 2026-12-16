@@ -191,19 +191,68 @@ object FileManagerRepository {
         return fmShell().newJob().add(*cmd).to(out, err).exec()
     }
 
+    private val lsFieldSplit = Regex("\\s+")
+
+    /**
+     * MT Manager-style raw view for Android's scoped-storage directories.
+     *
+     * FUSE only exposes the directories belonging to the calling uid under
+     * /storage/emulated/0/Android/data (and /obb). Even a privileged shell can
+     * get a filtered view there, which is why some apps' data folders appeared
+     * empty while MT Manager listed them from the backing /data/media/0 path.
+     * Returns the real filesystem path plus the prefix to map entries back to.
+     */
+    private fun rawListingPath(path: String): Pair<String, String?> {
+        val legacyRoot = "/storage/emulated/0"
+        val inScoped = path == "$legacyRoot/Android/data" ||
+            path.startsWith("$legacyRoot/Android/data/") ||
+            path == "$legacyRoot/Android/obb" ||
+            path.startsWith("$legacyRoot/Android/obb/")
+        if (!inScoped) return path to null
+        val raw = "/data/media/0" + path.removePrefix(legacyRoot)
+        if (!exists(raw)) return path to null
+        // Map entries from the backing path back to the user-visible sdcard path.
+        return raw to "/data/media/0"
+    }
+
     fun list(path: String): List<FileEntry> {
         // Fast path: ONE shell round-trip parses every entry (permissions, size, date,
         // type). The naive per-file SuFile.isDirectory/length/lastModified/canX approach
         // costs ~6 shell round-trips PER ENTRY, which made large folders take seconds.
         // A trailing slash is REQUIRED: `ls -l` does not follow a symlinked argument
         // (/sdcard -> /storage/...), but `/sdcard/` forces traversal into the target.
-        val lsTarget = if (path == "/") "/" else path.trimEnd('/') + "/"
-        val result = runCatching { exec("ls -Apl -- ${lsTarget.shellQuote()}") }
-            .onFailure { Log.d(TAG, "list exec threw: $it") }
-            .getOrNull()
-        if (result != null) {
-            val parsed = result.out.mapNotNull { line -> parseLsLine(line, path) }
-            if (result.isSuccess && parsed.isNotEmpty()) return parsed.sortedWith(
+        val (fsPath, displayRoot) = rawListingPath(path)
+        fun collect(targetPath: String, prefix: String?): List<FileEntry>? {
+            val lsTarget = if (targetPath == "/") "/" else targetPath.trimEnd('/') + "/"
+            val result = runCatching { exec("ls -Apl -- ${lsTarget.shellQuote()}") }
+                .onFailure { Log.d(TAG, "list exec threw: $it") }
+                .getOrNull() ?: return null
+            if (!result.isSuccess) return null
+            val lines = result.out.filter { it.isNotBlank() && !it.startsWith("total ") }
+            val parsed = lines.map { line -> line to parseLsLine(line, targetPath) }
+            val entries = buildList {
+                parsed.forEach { (_, entry) -> entry?.let(::add) }
+                // A single unusual entry must never make an otherwise readable
+                // directory appear incomplete. Recover rejected lines with stat().
+                parsed.forEach { (line, entry) ->
+                    if (entry == null) parseLenientLsLine(line, targetPath)?.let(::add)
+                }
+            }
+            if (entries.isEmpty() && lines.isNotEmpty()) return emptyList()
+            return entries.map { entry ->
+                if (prefix == null || !entry.path.startsWith(prefix)) entry
+                else entry.copy(path = "/storage/emulated/0" + entry.path.removePrefix(prefix))
+            }
+        }
+
+        val primary = collect(fsPath, displayRoot)
+        if (primary != null) return primary.sortedWith(
+            compareBy<FileEntry> { !it.isDirectory }.thenBy { it.name.lowercase() }
+        )
+        // Scoped-storage fallback: the FUSE view may hide other apps' directories.
+        if (displayRoot != null && fsPath != path) {
+            val fallback = collect(path, null)
+            if (fallback != null) return fallback.sortedWith(
                 compareBy<FileEntry> { !it.isDirectory }.thenBy { it.name.lowercase() }
             )
         }
@@ -211,18 +260,27 @@ object FileManagerRepository {
         return listFallback(path)
     }
 
-    private val lsLineRegex = Regex(
-        // Char class covers every POSIX ls permission letter: x, -, s/S (setgid/setuid),
-        // t/T (sticky). Missing lowercase 's' silently dropped every FUSE setgid folder
-        // (drwxrws---) on /sdcard.
-        "^([\\-dlbcps][rwxstSTxX-]{9})\\s+(\\d+)\\s+(\\S+)\\s+(\\S+)\\s+(\\d+)\\s+(\\d{4}-\\d{2}-\\d{2})\\s+(\\d{2}:\\d{2})\\s+(.+)$"
-    )
-
-    /** Parse one `ls -Apl` line relative to [directory]; null for headers/total lines. */
+    /**
+     * Parse one `ls -Apl` line relative to [directory]; null for headers/total lines.
+     *
+     * Tokenizing instead of a fixed regex is deliberate: the old regex silently
+     * dropped every entry whose permission field carried an ACL ('+') or SELinux
+     * ('.') marker, and every entry using the classic `MMM dd HH:MM` timestamp.
+     * Both are common inside /data/app, /data/data and FUSE-backed Android/data.
+     */
     private fun parseLsLine(line: String, directory: String): FileEntry? {
-        val match = lsLineRegex.find(line) ?: return null
-        val (perms, links, owner, group, size, date, time, tail) = match.destructured
-        // Symlinks render as "name -> target"; keep both the link name and its target.
+        if (line.isBlank() || line.startsWith("total ")) return null
+        val tokens = line.trim().split(lsFieldSplit)
+        if (tokens.size < 8) return null
+        val perms = tokens[0]
+        if (perms.length !in 10..11 || perms[0] !in "-dlbcpsD") return null
+        if (!perms.substring(1, 10).all { it in "rwxstSTxX-?" }) return null
+        val size = tokens[4].toLongOrNull() ?: 0L
+        // `ls -l` uses "YYYY-MM-DD HH:MM" on toybox; some builds use "MMM dd HH:MM".
+        val isoDate = tokens[5].length == 10 && tokens[5][4] == '-'
+        val nameStart = if (isoDate) 7 else 8
+        if (tokens.size <= nameStart) return null
+        val tail = tokens.drop(nameStart).joinToString(" ")
         val separator = " -> "
         val isLink = perms.startsWith('l')
         val rawName = tail.substringBefore(separator).trim()
@@ -232,15 +290,34 @@ object FileManagerRepository {
         val linkTarget = if (isLink && tail.contains(separator)) {
             tail.substringAfter(separator).trim().ifBlank { null }
         } else null
-        val isDir = perms.startsWith('d') || rawName.endsWith('/')
+        val lastModified = if (isoDate) parseLsDate(tokens[5], tokens[6])
+        else parseClassicLsDate(tokens[5], tokens[6], tokens[7])
         return FileEntry(
             path = directory.trimEnd('/') + "/" + name,
             name = name,
-            isDirectory = isDir,
-            size = if (isDir) 0L else size.toLongOrNull() ?: 0L,
-            lastModified = parseLsDate(date, time),
+            isDirectory = perms.startsWith('d') || rawName.endsWith('/'),
+            size = if (perms.startsWith('d') || rawName.endsWith('/')) 0L else size,
+            lastModified = lastModified,
             mode = perms,
             linkTarget = linkTarget,
+        )
+    }
+
+    /** Last-resort parser: recovers the name from a line the tokenizer rejected. */
+    private fun parseLenientLsLine(line: String, directory: String): FileEntry? {
+        val name = line.trim().substringAfterLast(lsFieldSplit).trimStart('/')
+            .ifEmpty { return null }
+        if (name == "." || name == ".." || name.contains(" -> ")) return null
+        val path = joinPath(directory, name)
+        val dir = isDirectory(path)
+        return FileEntry(
+            path = path,
+            name = name,
+            isDirectory = dir,
+            size = if (dir) 0L else fileSize(path),
+            lastModified = runCatching { rootFile(path).lastModified() }.getOrDefault(0L),
+            mode = runCatching { modeOf(rootFile(path)) }.getOrDefault("----"),
+            linkTarget = readLink(path),
         )
     }
 
@@ -250,6 +327,19 @@ object FileManagerRepository {
             .getOrElse { java.time.LocalTime.MIN }
         java.time.ZonedDateTime.of(localDate, localTime, java.time.ZoneId.systemDefault())
             .toInstant().toEpochMilli()
+    }.getOrDefault(0L)
+
+    private fun parseClassicLsDate(month: String, day: String, time: String): Long = runCatching {
+        val monthValue = java.time.Month.valueOf(month.uppercase(Locale.ROOT)).value
+        var date = java.time.LocalDate.now()
+            .withMonth(monthValue)
+            .withDayOfMonth(day.toInt())
+        if (date.isAfter(java.time.LocalDate.now())) date = date.minusYears(1)
+        java.time.ZonedDateTime.of(
+            date,
+            runCatching { java.time.LocalTime.parse(time) }.getOrDefault(java.time.LocalTime.MIN),
+            java.time.ZoneId.systemDefault(),
+        ).toInstant().toEpochMilli()
     }.getOrDefault(0L)
 
     private fun listFallback(path: String): List<FileEntry> {
@@ -755,6 +845,39 @@ sealed class InstallResult {
     }.getOrDefault(0L)
 
     /**
+     * Size of a whole directory tree in bytes (MT Manager's "total size").
+     *
+     * `stat` on a directory only returns the inode size (typically 4096), which
+     * is why large folders showed a tiny size in the properties dialog. `du -sb`
+     * walks the tree in a single shell round-trip and reports apparent bytes.
+     * A bounded recursive walk is kept as a fallback for toybox builds without
+     * `-b`; symlinks are never followed so a link cycle cannot hang the dialog.
+     */
+    fun directorySize(path: String): Long {
+        if (!isDirectory(path)) return fileSize(path)
+        val du = runCatching { exec("du -sb -- ${path.shellQuote()} 2>/dev/null | head -n 1") }
+            .getOrNull()
+            ?.out?.firstOrNull()
+            ?.trim()?.substringBefore('\t')?.toLongOrNull()
+        if (du != null) return du
+
+        var total = 0L
+        var visited = 0
+        val pending = ArrayDeque(listOf(path))
+        val seen = HashSet<String>()
+        while (pending.isNotEmpty() && visited < 200_000) {
+            val dir = pending.removeLast()
+            if (!seen.add(dir.trimEnd('/').ifEmpty { "/" })) continue
+            for (entry in list(dir)) {
+                visited++
+                if (entry.isDirectory && entry.linkTarget == null) pending.add(entry.path)
+                else if (!entry.isDirectory) total += entry.size.coerceAtLeast(0L)
+            }
+        }
+        return total
+    }
+
+    /**
      * Stream the first [maxBytes] of a file as UTF-8 text. Used by the text editor for
      * huge files: reading them whole blows the heap (the reported crash) and a multi-MB
      * string cannot be rendered by a text field anyway. The read stops on a char boundary
@@ -833,6 +956,26 @@ sealed class InstallResult {
         if (from == to) return "Source and destination are the same"
         val result = exec("mv -f -- ${from.shellQuote()} ${to.shellQuote()}")
         return if (result.isSuccess) null else result.err.joinToString("\n").ifBlank { "Move failed" }
+    }
+
+    /**
+     * Choose a free destination name for MT-style "rename" conflict handling.
+     * `foo.apk` becomes `foo (1).apk`, then `foo (2).apk`, and so on. Existing
+     * directories get the same treatment so a whole tree can be pasted safely.
+     */
+    fun uniqueDestination(target: String): String {
+        if (!exists(target)) return target
+        val name = target.substringAfterLast('/')
+        val parent = parent(target)
+        val dot = name.lastIndexOf('.')
+        // Do not treat a leading dot (hidden file) as an extension separator.
+        val extension = if (dot > 0) name.substring(dot) else ""
+        val base = if (dot > 0) name.substring(0, dot) else name
+        for (index in 1..9999) {
+            val candidate = joinPath(parent, "$base ($index)$extension")
+            if (!exists(candidate)) return candidate
+        }
+        return joinPath(parent, "$base (${System.currentTimeMillis()})$extension")
     }
 
     private fun suIoBridge(): ArchiveIoBridge = object : ArchiveIoBridge {

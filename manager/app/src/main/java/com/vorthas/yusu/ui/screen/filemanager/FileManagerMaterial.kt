@@ -1206,6 +1206,8 @@ internal fun PaneMaterial(
     var compressFormat by rememberSaveable { mutableStateOf(CompressFormat.ZIP) }
     var deleteTarget by remember { mutableStateOf<String?>(null) }
     var infoTarget by remember { mutableStateOf<String?>(null) }
+    // Directory totals are computed off the main thread; null means "still counting".
+    var infoSize by remember { mutableStateOf<Long?>(null) }
     // MT-style permission editor state: 3x3 checkbox matrix (owner/group/other x r/w/x)
     // plus the three special bits. Derived from the current octal mode when opened.
     var permDialog by remember { mutableStateOf(false) }
@@ -1795,6 +1797,13 @@ internal fun PaneMaterial(
         }
 
         infoTarget?.let { target ->
+            // Summing a large tree can take seconds; keep it off the main thread.
+            LaunchedEffect(target) {
+                infoSize = null
+                infoSize = withContext(Dispatchers.IO) {
+                    FileManagerRepository.directorySize(target)
+                }
+            }
             val context = LocalContext.current
             val copyToClipboard: (String) -> Unit = { text ->
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1802,7 +1811,8 @@ internal fun PaneMaterial(
                 Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
             }
             val entry = pane.entries.firstOrNull { it.path == target }
-            val kindText = when (FileManagerRepository.sniff(target)) {
+            val targetIsDir = entry?.isDirectory ?: FileManagerRepository.isDirectory(target)
+            val kindText = if (targetIsDir) "文件夹" else when (FileManagerRepository.sniff(target)) {
                 FileKind.IMAGE -> "图片"
                 FileKind.VIDEO -> "视频"
                 FileKind.ARCHIVE -> "压缩包"
@@ -1824,7 +1834,10 @@ internal fun PaneMaterial(
                         InfoRow("名称", target.substringAfterLast('/')) { copyToClipboard(target.substringAfterLast('/')) }
                         InfoRow("路径", target) { copyToClipboard(target) }
                         InfoRow("类型", kindText)
-                        InfoRow("大小", FileManagerRepository.formatSize(FileManagerRepository.fileSize(target)))
+                        InfoRow(
+                            "大小",
+                            infoSize?.let(FileManagerRepository::formatSize) ?: "计算中…",
+                        )
                         InfoRow("修改时间", java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
                             .format(java.util.Date(entry?.lastModified ?: 0L)))
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
