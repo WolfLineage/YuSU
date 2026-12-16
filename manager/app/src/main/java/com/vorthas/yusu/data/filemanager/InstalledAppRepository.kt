@@ -528,13 +528,15 @@ object FakeUninstallRepository {
     /** Reinstall from the preserved `.apks` bundle using the same split installer. */
     suspend fun restore(record: FakeUninstallRecord): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val archive = File(record.backupDir, "backup.apks")
-            if (!archive.isFile) error("备份文件缺失")
+            val archivePath = "${record.backupDir.trimEnd('/')}/backup.apks"
+            // /data/adb is not visible to the unprivileged app process, so java.io.File.isFile
+            // always reports false here even when the root-owned backup is intact.
+            if (!FileManagerRepository.exists(archivePath)) error("备份文件缺失：$archivePath")
             // Stage into app cache: pm and the archive reader cannot access the
             // privileged /data/adb path directly.
             val staged = File(ksuApp.cacheDir, "fake-uninstall-${record.packageName}.apks")
             try {
-                FileManagerRepository.openStream(archive.absolutePath).use { input ->
+                FileManagerRepository.openStream(archivePath).use { input ->
                     staged.outputStream().buffered().use { input.copyTo(it) }
                 }
                 when (val result = FileManagerRepository.installApk(staged.absolutePath)) {

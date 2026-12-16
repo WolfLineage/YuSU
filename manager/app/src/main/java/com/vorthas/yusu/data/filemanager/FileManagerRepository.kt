@@ -115,13 +115,17 @@ object FileManagerRepository {
     private fun String.shellQuote(): String = "'" + replace("'", "'\\''") + "'"
 
     /**
-     * Shell for all file-manager operations: KsuCli's self-healing root shell (`libysd.so debug su`,
-     * falling back to `su` / `sh` only if unavailable). This keeps working even when `su_compat` is
-     * disabled, while `exec()` always attaches explicit output lists for libsu 6.0.0.
+     * Shell for all file-manager operations.
+     *
+     * Use the GLOBAL mount namespace (`su -g`): KernelSU's default inherited namespace can expose
+     * only the manager's own app data plus a few world-traversable system entries, which is why
+     * /data/data, /data/user_de and app install directories looked empty even though MT Manager
+     * listed them normally. The global namespace gives the file manager the same unfiltered view
+     * as a standard root file manager.
      */
-    private fun fmShell(): Shell = getRootShell()
+    private fun fmShell(): Shell = getRootShell(globalMnt = true)
 
-    /** Bind SuFile to the default root shell so all checks/IO use a privileged session. */
+    /** Bind SuFile to the global root shell so all checks/IO use an unfiltered privileged session. */
     private fun rootFile(path: String): SuFile = SuFile(path).apply { setShell(fmShell()) }
 
     private fun modeOf(file: SuFile): String = buildString {
@@ -210,9 +214,78 @@ object FileManagerRepository {
             path.startsWith("$legacyRoot/Android/obb/")
         if (!inScoped) return path to null
         val raw = "/data/media/0" + path.removePrefix(legacyRoot)
-        if (!exists(raw)) return path to null
+        // Do not gate on SuFile.exists(): if that probe fails, the raw listing itself is still
+        // authoritative and collect() will fall back to the FUSE view only when `ls` fails.
         // Map entries from the backing path back to the user-visible sdcard path.
         return raw to "/data/media/0"
+    }
+
+    /**
+     * Package-manager backed supplement for privileged app containers.
+     *
+     * Android's app-data tree is only readable by root and, on some builds, the inherited
+     * root-shell mount namespace still exposes only the manager's own data. `pm list packages -f`
+     * is visible without root, so rebuilding the container entries from installed packages keeps
+     * /data/data, /data/user/<id>, /data/user_de/<id>, /data/app and Android/data|obb navigable
+     * even when a raw `ls` view is incomplete. Entries are added only when the path really exists
+     * in the global root shell, so this never creates phantom folders.
+     */
+    private fun packageBackedEntries(path: String): List<FileEntry> {
+        val normalized = path.trimEnd('/').ifEmpty { "/" }
+        val userRoot = Regex("^/data/user/(\\d+)$").matchEntire(normalized)?.groupValues?.get(1)
+        val userDeRoot = Regex("^/data/user_de/(\\d+)$").matchEntire(normalized)?.groupValues?.get(1)
+        val legacyRoot = "/storage/emulated/0"
+        val supported = normalized == "/data/data" || normalized == "/data/app" ||
+            userRoot != null || userDeRoot != null ||
+            normalized == "$legacyRoot/Android/data" || normalized == "$legacyRoot/Android/obb"
+        if (!supported) return emptyList()
+
+        val result = runCatching { exec("pm list packages -f") }.getOrNull() ?: return emptyList()
+        val entries = LinkedHashMap<String, FileEntry>()
+        result.out.forEach { rawLine ->
+            val line = rawLine.trim()
+            if (!line.startsWith("package:")) return@forEach
+            val body = line.removePrefix("package:")
+            val separator = body.lastIndexOf('=')
+            if (separator <= 0) return@forEach
+            val source = body.substring(0, separator)
+            val pkg = body.substring(separator + 1).trim()
+            if (pkg.isBlank()) return@forEach
+
+            val candidates = mutableListOf<String>()
+            when {
+                normalized == "/data/app" && source.startsWith("/data/app/") -> {
+                    candidates += source.substringBeforeLast('/', "")
+                }
+                normalized == "/data/data" -> candidates += "/data/data/$pkg"
+                userRoot != null -> candidates += "/data/user/$userRoot/$pkg"
+                userDeRoot != null -> candidates += "/data/user_de/$userDeRoot/$pkg"
+                normalized == "$legacyRoot/Android/data" -> candidates += "$legacyRoot/Android/data/$pkg"
+                normalized == "$legacyRoot/Android/obb" -> candidates += "$legacyRoot/Android/obb/$pkg"
+            }
+            candidates.filter { it.isNotBlank() }.forEach { candidate ->
+                if (entries.containsKey(candidate)) return@forEach
+                val probe = if (candidate.startsWith("$legacyRoot/Android/")) {
+                    "/data/media/0" + candidate.removePrefix(legacyRoot)
+                } else candidate
+                if (!isDirectory(probe)) return@forEach
+                entries[candidate] = FileEntry(
+                    path = candidate,
+                    name = candidate.substringAfterLast('/'),
+                    isDirectory = true,
+                    size = 0L,
+                    lastModified = 0L,
+                    mode = "drwx------",
+                )
+            }
+        }
+        return entries.values.toList()
+    }
+
+    private fun withPackageBackedEntries(path: String, entries: List<FileEntry>): List<FileEntry> {
+        val supplement = packageBackedEntries(path)
+        if (supplement.isEmpty()) return entries
+        return (entries + supplement).distinctBy { it.path.trimEnd('/') }
     }
 
     fun list(path: String): List<FileEntry> {
@@ -245,19 +318,16 @@ object FileManagerRepository {
             }
         }
 
+        val sort = compareBy<FileEntry> { !it.isDirectory }.thenBy { it.name.lowercase() }
         val primary = collect(fsPath, displayRoot)
-        if (primary != null) return primary.sortedWith(
-            compareBy<FileEntry> { !it.isDirectory }.thenBy { it.name.lowercase() }
-        )
+        if (primary != null) return withPackageBackedEntries(path, primary).sortedWith(sort)
         // Scoped-storage fallback: the FUSE view may hide other apps' directories.
         if (displayRoot != null && fsPath != path) {
             val fallback = collect(path, null)
-            if (fallback != null) return fallback.sortedWith(
-                compareBy<FileEntry> { !it.isDirectory }.thenBy { it.name.lowercase() }
-            )
+            if (fallback != null) return withPackageBackedEntries(path, fallback).sortedWith(sort)
         }
         // Fallback: SuFile per-file queries (slow but robust).
-        return listFallback(path)
+        return withPackageBackedEntries(path, listFallback(path)).sortedWith(sort)
     }
 
     /**

@@ -2,8 +2,10 @@ package com.vorthas.yusu.ui.screen.filemanager
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -329,24 +331,27 @@ fun FileManagerScreen(
                         Checkbox(checked = conflictApplyAll, onCheckedChange = { conflictApplyAll = it })
                         Text("应用到全部剩余项", style = MaterialTheme.typography.bodySmall)
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.OVERWRITE, conflictApplyAll) }) {
-                    Text("覆盖")
-                }
-            },
-            dismissButton = {
-                Column {
-                    TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.RENAME, conflictApplyAll) }) {
-                        Text("重命名")
+                    // Keep all choices in one right-aligned flow. AlertDialog's confirm/dismiss
+                    // slots use different alignments and made these buttons wrap unevenly.
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = actions.onCancelConflict) { Text("取消") }
+                        TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.SKIP, conflictApplyAll) }) {
+                            Text("跳过")
+                        }
+                        TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.RENAME, conflictApplyAll) }) {
+                            Text("重命名")
+                        }
+                        TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.OVERWRITE, conflictApplyAll) }) {
+                            Text("覆盖")
+                        }
                     }
-                    TextButton(onClick = { actions.onResolveConflict(ConflictPolicy.SKIP, conflictApplyAll) }) {
-                        Text("跳过")
-                    }
-                    TextButton(onClick = actions.onCancelConflict) { Text("取消") }
                 }
             },
+            confirmButton = {},
+            dismissButton = {},
         )
     }
 
