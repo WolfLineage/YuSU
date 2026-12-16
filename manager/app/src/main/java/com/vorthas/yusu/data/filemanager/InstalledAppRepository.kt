@@ -436,7 +436,10 @@ data class FakeUninstallRecord(
  * Backups live under /data/adb so they survive reboots and app-data clears.
  */
 object FakeUninstallRepository {
-    private const val ROOT = "/data/adb/yusu/fake-uninstall"
+    private const val ROOT = "/data/adb/ksu/fake-uninstall"
+    // Backups created by older builds lived under /data/adb/yusu. Keep reading them
+    // so already-hidden apps remain visible and restorable; new hides use ROOT above.
+    private const val LEGACY_ROOT = "/data/adb/yusu/fake-uninstall"
 
     private fun String.shellQuote(): String = "'" + replace("'", "'\\''") + "'"
 
@@ -448,8 +451,10 @@ object FakeUninstallRepository {
 
     /** All packages currently hidden by fake-uninstall, newest first. */
     fun list(): List<FakeUninstallRecord> {
-        val found = exec("find ${ROOT.shellQuote()} -mindepth 2 -maxdepth 2 -name manifest -type f 2>/dev/null")
-        return found.out.mapNotNull { line ->
+        val found = listOf(ROOT, LEGACY_ROOT).flatMap { root ->
+            exec("find ${root.shellQuote()} -mindepth 2 -maxdepth 2 -name manifest -type f 2>/dev/null").out
+        }
+        return found.mapNotNull { line ->
             val path = line.trim().ifBlank { return@mapNotNull null }
             runCatching {
                 val props = FileManagerRepository.readText(path).lineSequence()
@@ -528,7 +533,10 @@ object FakeUninstallRepository {
     /** Reinstall from the preserved `.apks` bundle using the same split installer. */
     suspend fun restore(record: FakeUninstallRecord): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val archivePath = "${record.backupDir.trimEnd('/')}/backup.apks"
+            // Kotlin interpolation: brace the property so the whole value is used,
+            // not `$record` (its toString) followed by a literal `.backupDir/...`.
+            val backupDir = record.backupDir.trimEnd('/')
+            val archivePath = "$backupDir/backup.apks"
             // /data/adb is not visible to the unprivileged app process, so java.io.File.isFile
             // always reports false here even when the root-owned backup is intact.
             if (!FileManagerRepository.exists(archivePath)) error("备份文件缺失：$archivePath")
@@ -546,7 +554,15 @@ object FakeUninstallRepository {
             } finally {
                 runCatching { staged.delete() }
             }
-            exec("rm -f -- ${"$record.backupDir/manifest".shellQuote()}")
+            // Remove the entire backup directory (manifest + backup.apks). Deleting only
+            // the manifest left stale entries in the hidden list and kept the cached
+            // bundle on disk, so the package still appeared as "hidden" after restore.
+            // Guard the rm -rf with a strict path whitelist: only our own backup dirs.
+            require(backupDir == ROOT || backupDir == LEGACY_ROOT ||
+                backupDir.startsWith("$ROOT/") || backupDir.startsWith("$LEGACY_ROOT/")
+            ) { "拒绝清理非法备份路径：$backupDir" }
+            val cleaned = exec("rm -rf -- ${backupDir.shellQuote()}")
+            if (!cleaned.isSuccess) error("还原成功，但清理备份目录失败：$backupDir")
             PackageIconResolver.refreshSync()
             "已还原：${record.label}"
         }
