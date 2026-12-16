@@ -42,7 +42,7 @@ static int ksu_handle_init_mark_tracker(const char __user **filename_user)
         escape_to_root_for_init();
     } else if (likely(strstr(path, "/app_process") == NULL && strstr(path, "/adbd") == NULL &&
                       strstr(path, "/stub_zygote") == NULL)) {
-        ksu_clear_task_tracepoint_flag_if_needed(current);
+        ksu_unmark_current();
     }
 
     return 0;
@@ -78,12 +78,7 @@ long __nocfi ksu_hook_openat(int orig_nr, const struct pt_regs *regs)
 
 // statx() has the same (dirfd, pathname, ...) argument layout as newfstatat():
 // the pathname is PARM2, so it can share the exact same sucompat handler.
-//
-// This hook is NOT about adding functionality -- it exists to make statx()
-// traverse the very same dispatcher -> hook -> handler path as newfstatat().
-// Without it a detector can time newfstatat against an unhooked statx and get
-// a stable >1.2 ratio. With it both syscalls pay identical overhead and the
-// ratio collapses to ~1, removing the user-space timing oracle.
+// Keeping both syscalls on the same dispatcher path removes a timing oracle.
 long __nocfi ksu_hook_statx(int orig_nr, const struct pt_regs *regs)
 {
     if (!ksu_su_compat_enabled)
