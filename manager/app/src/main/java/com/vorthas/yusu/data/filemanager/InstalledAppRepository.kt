@@ -538,7 +538,7 @@ object FakeUninstallRepository {
                     staged.outputStream().buffered().use { input.copyTo(it) }
                 }
                 when (val result = FileManagerRepository.installApk(staged.absolutePath)) {
-                    is InstallResult.Success -> Unit
+                    is FileManagerRepository.InstallResult.Success -> Unit
                     else -> error("还原失败：$result")
                 }
             } finally {

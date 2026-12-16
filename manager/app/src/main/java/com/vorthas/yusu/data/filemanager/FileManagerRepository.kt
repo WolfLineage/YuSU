@@ -305,7 +305,7 @@ object FileManagerRepository {
 
     /** Last-resort parser: recovers the name from a line the tokenizer rejected. */
     private fun parseLenientLsLine(line: String, directory: String): FileEntry? {
-        val name = line.trim().substringAfterLast(lsFieldSplit).trimStart('/')
+        val name = line.trim().split(lsFieldSplit).lastOrNull().orEmpty().trimStart('/')
             .ifEmpty { return null }
         if (name == "." || name == ".." || name.contains(" -> ")) return null
         val path = joinPath(directory, name)
