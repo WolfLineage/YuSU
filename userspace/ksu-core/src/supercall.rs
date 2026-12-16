@@ -304,6 +304,33 @@ mod ksud_calls {
         driver::ksuctl(uapi::KSU_IOCTL_GET_SULOG_FD, &raw mut cmd)
     }
 
+    /// Captures a UID policy snapshot into the caller-provided entry buffer.
+    pub fn get_uid_policy_snapshot(
+        cmd: &mut uapi::ksu_get_uid_policy_snapshot_cmd,
+        entries: &mut [uapi::ksu_uid_policy],
+    ) -> io::Result<()> {
+        cmd.entries = entries.as_mut_ptr() as u64;
+        cmd.capacity = u32::try_from(entries.len()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "too many UID policy entries",
+            )
+        })?;
+        cmd.reserved = [0; 3];
+        driver::ksuctl(uapi::KSU_IOCTL_GET_UID_POLICY_SNAPSHOT, cmd)?;
+        Ok(())
+    }
+
+    /// Returns a CLOEXEC fd that becomes readable when the UID policy generation changes.
+    pub fn get_uid_policy_event_fd(generation: u64) -> io::Result<RawFd> {
+        let mut cmd = uapi::ksu_get_uid_policy_event_fd_cmd {
+            generation,
+            flags: 0,
+            reserved: 0,
+        };
+        driver::ksuctl(uapi::KSU_IOCTL_GET_UID_POLICY_EVENT_FD, &raw mut cmd)
+    }
+
     /// Gets mark status for a process (`pid=0` returns total marked count).
     pub fn mark_get(pid: i32) -> io::Result<u32> {
         let mut cmd = uapi::ksu_manage_mark_cmd {

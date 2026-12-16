@@ -48,21 +48,12 @@ pub fn get_uid_policy_snapshot(
     cmd: &mut ksu_uapi::ksu_get_uid_policy_snapshot_cmd,
     entries: &mut [ksu_uapi::ksu_uid_policy],
 ) -> Result<()> {
-    cmd.entries = entries.as_mut_ptr() as u64;
-    cmd.capacity = u32::try_from(entries.len())?;
-    cmd.reserved = [0; 3];
-    ksuctl(ksu_uapi::KSU_IOCTL_GET_UID_POLICY_SNAPSHOT, cmd)?;
-    Ok(())
+    ksu_core::supercall::get_uid_policy_snapshot(cmd, entries).map_err(Into::into)
 }
 
 #[allow(dead_code)]
 pub fn get_uid_policy_event_fd(generation: u64) -> Result<RawFd> {
-    let mut cmd = ksu_uapi::ksu_get_uid_policy_event_fd_cmd {
-        generation,
-        flags: 0,
-        reserved: 0,
-    };
-    ksuctl(ksu_uapi::KSU_IOCTL_GET_UID_POLICY_EVENT_FD, &raw mut cmd)
+    ksu_core::supercall::get_uid_policy_event_fd(generation).map_err(Into::into)
 }
 
 /// Get mark status for a process (pid=0 returns total marked count)
