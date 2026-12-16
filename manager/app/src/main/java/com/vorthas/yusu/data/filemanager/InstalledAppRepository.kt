@@ -441,6 +441,25 @@ object FakeUninstallRepository {
     // so already-hidden apps remain visible and restorable; new hides use ROOT above.
     private const val LEGACY_ROOT = "/data/adb/yusu/fake-uninstall"
 
+    internal val backupRoots: List<String> = listOf(ROOT, LEGACY_ROOT)
+
+    /** Whether [parent] is a fake-uninstall backup root (new or legacy location). */
+    internal fun isBackupRoot(parent: String): Boolean {
+        val norm = parent.trimEnd('/').ifEmpty { "/" }
+        return backupRoots.any { norm == it }
+    }
+
+    /**
+     * Path of the APK bundle backing a package-named directory directly inside a
+     * fake-uninstall root, or null when [parent] is not such a root / [name] is not
+     * a package-like directory name. Used by the file browser to show the app icon.
+     */
+    internal fun backupApksPath(parent: String, name: String): String? {
+        if (!isBackupRoot(parent)) return null
+        if (!name.matches(Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+"))) return null
+        return "${parent.trimEnd('/')}/$name/backup.apks"
+    }
+
     private fun String.shellQuote(): String = "'" + replace("'", "'\\''") + "'"
 
     private fun exec(cmd: String): Shell.Result {

@@ -253,9 +253,51 @@ object ApkFileIconCache {
     private fun buildKey(path: String, lastModified: Long, sizePx: Int): String =
         "$path|$lastModified|$sizePx"
 
+    // Fake-uninstall backups are `.apks` ZIP bundles (base.apk + splits) under /data/adb.
+    // They use a distinct key namespace so a bundle never collides with the APK that
+    // happens to share its path string.
+    private fun buildBundleKey(path: String, sizePx: Int): String = "apks|$path|$sizePx"
+
     fun getCached(path: String, lastModified: Long, sizePx: Int): Bitmap? {
         val key = buildKey(path, lastModified, sizePx)
         return lruCache.get(key)?.takeIf { !it.isRecycled }
+    }
+
+    fun getCachedBundle(path: String, sizePx: Int): Bitmap? {
+        val key = buildBundleKey(path, sizePx)
+        return lruCache.get(key)?.takeIf { !it.isRecycled }
+    }
+
+    /** Load an app icon from a fake-uninstall `.apks` bundle by extracting its base.apk. */
+    suspend fun loadBundleIcon(
+        context: Context,
+        path: String,
+        sizePx: Int,
+    ): Bitmap? {
+        val key = buildBundleKey(path, sizePx)
+        if (key in failedKeys) return null
+        getCachedBundle(path, sizePx)?.let { return it }
+
+        return loadSemaphore.withPermit {
+            getCachedBundle(path, sizePx)?.let { return@withPermit it }
+            if (key in failedKeys) return@withPermit null
+
+            withContext(Dispatchers.IO) {
+                val decoded = decodeBundleBitmap(context, path, sizePx)
+                if (decoded == null) {
+                    failedKeys += key
+                    null
+                } else {
+                    val gpu = runCatching {
+                        decoded.copy(Bitmap.Config.HARDWARE, false)?.also {
+                            if (it !== decoded) decoded.recycle()
+                        } ?: decoded.also { it.prepareToDraw() }
+                    }.getOrElse { decoded.also { it.prepareToDraw() } }
+                    lruCache.put(key, gpu)
+                    gpu
+                }
+            }
+        }
     }
 
     suspend fun loadIcon(
@@ -327,5 +369,56 @@ object ApkFileIconCache {
         }
     }.onFailure {
         Log.d(TAG, "decodeApkBitmap failed for $path: ${it.message}")
+    }.getOrNull()
+
+    /**
+     * Decode the icon from a fake-uninstall `.apks` bundle. The bundle is a ZIP whose
+     * first entry is `base.apk`; split APKs that follow are irrelevant for the icon.
+     * /data/adb is root-only, so the bundle and the extracted base.apk are staged
+     * into the app cache dir before PackageManager parses them.
+     */
+    private fun decodeBundleBitmap(context: Context, path: String, sizePx: Int): Bitmap? = runCatching {
+        val appContext = context.applicationContext
+        val direct = File(path)
+        var stagedBundle: File? = null
+        val localBundle = if (direct.isFile && direct.canRead()) {
+            direct.absolutePath
+        } else {
+            val rootFile = SuFile(path).apply { setShell(getRootShell()) }
+            val len = rootFile.length()
+            if (len <= 0L || len > MAX_STAGE_BYTES) return null
+            val tmp = File.createTempFile("ysu_fu_bundle_", ".apks", appContext.cacheDir.apply { mkdirs() })
+            stagedBundle = tmp
+            SuFileInputStream.open(rootFile).use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+            }
+            tmp.absolutePath
+        }
+
+        var stagedBase: File? = null
+        try {
+            val base = File.createTempFile("ysu_fu_base_", ".apk", appContext.cacheDir)
+            stagedBase = base
+            java.util.zip.ZipInputStream(java.io.FileInputStream(localBundle)).use { zis ->
+                var found = false
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (entry.name == "base.apk") {
+                        base.outputStream().use { out -> zis.copyTo(out, 64 * 1024) }
+                        found = true
+                        break
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+                if (!found) return null
+            }
+            decodeApkBitmap(context, base.absolutePath, sizePx)
+        } finally {
+            stagedBase?.let { runCatching { it.delete() } }
+            stagedBundle?.let { runCatching { it.delete() } }
+        }
+    }.onFailure {
+        Log.d(TAG, "decodeBundleBitmap failed for $path: ${it.message}")
     }.getOrNull()
 }

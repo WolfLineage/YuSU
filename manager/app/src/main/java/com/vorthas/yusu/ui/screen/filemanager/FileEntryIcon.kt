@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.vorthas.yusu.data.filemanager.ApkFileIconCache
+import com.vorthas.yusu.data.filemanager.FakeUninstallRepository
 import com.vorthas.yusu.data.filemanager.FileEntry
 import com.vorthas.yusu.data.filemanager.FileViewerRepository
 import com.vorthas.yusu.data.filemanager.InstalledPackageIndex
@@ -62,6 +63,19 @@ internal fun FileEntryTileIcon(
         if (matchedApp != null) {
             FolderWithAppBadgeIcon(
                 appInfo = matchedApp,
+                contentDescription = entry.name,
+                tileColor = tileColor,
+                modifier = modifier,
+            )
+            return
+        }
+        // Fake-uninstall backup dirs hold a package name but the app is no longer
+        // installed, so packageIndex cannot resolve it. Load the icon from the
+        // backup `.apks` bundle instead, matching other package-named folders.
+        val bundlePath = FakeUninstallRepository.backupApksPath(parentPath, entry.name)
+        if (bundlePath != null) {
+            FolderWithBundleBadgeIcon(
+                bundlePath = bundlePath,
                 contentDescription = entry.name,
                 tileColor = tileColor,
                 modifier = modifier,
@@ -120,6 +134,65 @@ private fun FolderWithAppBadgeIcon(
             badgeBitmap = runCatching {
                 AppIconCache.loadIcon(context, appInfo, badgeSizePx)
             }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(34.dp)
+            .background(tileColor, RoundedCornerShape(8.dp)),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Folder,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = if (badgeBitmap != null) 0.88f else 1f),
+            modifier = Modifier
+                .size(21.dp)
+                .align(if (badgeBitmap != null) Alignment.TopStart else Alignment.Center)
+                .padding(
+                    start = if (badgeBitmap != null) 3.dp else 0.dp,
+                    top = if (badgeBitmap != null) 3.dp else 0.dp,
+                ),
+        )
+        val bmp = badgeBitmap
+        if (bmp != null) {
+            val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
+            val badgeShape = RoundedCornerShape(5.dp)
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(1.5.dp)
+                    .size(20.dp)
+                    .clip(badgeShape)
+                    .border(0.8.dp, Color(0xFF2B2B2B), badgeShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderWithBundleBadgeIcon(
+    bundlePath: String,
+    contentDescription: String,
+    tileColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val badgeSizePx = with(density) { 24.dp.roundToPx() }
+
+    var badgeBitmap by remember(bundlePath) {
+        mutableStateOf(ApkFileIconCache.getCachedBundle(bundlePath, badgeSizePx))
+    }
+
+    if (badgeBitmap == null) {
+        LaunchedEffect(bundlePath) {
+            // Short debounce so fast flinging through backup dirs does no needless IO.
+            delay(35)
+            badgeBitmap = ApkFileIconCache.loadBundleIcon(context, bundlePath, badgeSizePx)
         }
     }
 
