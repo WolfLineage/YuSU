@@ -501,7 +501,7 @@
     <string name="susfs_script_kstat">文件状态伪装</string>
     <string name="susfs_script_kstat_desc">伪装 hosts 等文件的 inode 与大小</string>
     <string name="susfs_script_ksu">YuSU 隐藏设置</string>
-    <string name="susfs_script_ksu_desc">关闭 shell su，开启 SELinux 隐藏</string>
+    <string name="susfs_script_ksu_desc">仅开启 SELinux 隐藏，不改动 kernel_umount 或 shell su</string>
     <string name="susfs_script_uname">内核版本伪装</string>
     <string name="susfs_script_uname_desc">将 uname 输出替换为类原厂值</string>
     <string name="susfs_script_mount">模块挂载隐藏</string>

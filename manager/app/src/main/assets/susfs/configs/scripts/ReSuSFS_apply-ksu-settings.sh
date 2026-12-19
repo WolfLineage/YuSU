@@ -4,9 +4,10 @@
 #desc=Sets KernelSU features for hiding and compatibility
 
 PATH=/data/adb/ksu/bin:/data/data/com.termux/files/usr/bin:$PATH
+KSUD=/data/adb/ksud
+[ -x "$KSUD" ] || KSUD=ksud
 
-ksud feature set 1 0
-ksud feature set 4 1
+"$KSUD" feature set 4 1
 
 echo "[+] features set successfully"
 echo "[*] no reboot required"

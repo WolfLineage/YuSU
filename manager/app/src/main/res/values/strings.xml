@@ -507,7 +507,7 @@
     <string name="susfs_script_kstat">File stat spoof</string>
     <string name="susfs_script_kstat_desc">Spoofs inode and size for hosts and similar files</string>
     <string name="susfs_script_ksu">YuSU hide settings</string>
-    <string name="susfs_script_ksu_desc">Disables shell su and enables SELinux hiding</string>
+    <string name="susfs_script_ksu_desc">Enables SELinux hiding without changing kernel_umount or shell su</string>
     <string name="susfs_script_uname">Kernel version spoof</string>
     <string name="susfs_script_uname_desc">Replaces uname output with a stock-like value</string>
     <string name="susfs_script_mount">Module mount hiding</string>
