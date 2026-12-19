@@ -92,8 +92,7 @@ struct bench_statx {
     uint64_t spare3[12];
 };
 
-static inline long raw_syscall6(long nr, long a0, long a1, long a2,
-                                long a3, long a4, long a5)
+static inline long raw_syscall6(long nr, long a0, long a1, long a2, long a3, long a4, long a5)
 {
 #if defined(__aarch64__)
     register long x8 __asm__("x8") = nr;
@@ -103,10 +102,7 @@ static inline long raw_syscall6(long nr, long a0, long a1, long a2,
     register long x3 __asm__("x3") = a3;
     register long x4 __asm__("x4") = a4;
     register long x5 __asm__("x5") = a5;
-    __asm__ volatile("svc #0"
-                     : "+r"(x0)
-                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
-                     : "memory", "cc");
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc");
     return x0;
 #else
     long ret = syscall(nr, a0, a1, a2, a3, a4, a5);
@@ -128,15 +124,7 @@ enum bench_op {
 };
 
 static const char *const op_names[OP_COUNT] = {
-    "newfstatat",
-    "statx",
-    "faccessat",
-    "faccessat2",
-    "openat",
-    "openat2",
-    "readlinkat",
-    "fstat",
-    "gettid",
+    "newfstatat", "statx", "faccessat", "faccessat2", "openat", "openat2", "readlinkat", "fstat", "gettid",
 };
 
 struct bench_ctx {
@@ -154,43 +142,36 @@ static long run_op_once(enum bench_op op, struct bench_ctx *ctx)
 {
     switch (op) {
     case OP_NEWFSTATAT:
-        return raw_syscall6(__NR_newfstatat, AT_FDCWD, (long)ctx->path,
-                            (long)&ctx->st, 0, 0, 0);
+        return raw_syscall6(__NR_newfstatat, AT_FDCWD, (long)ctx->path, (long)&ctx->st, 0, 0, 0);
     case OP_STATX:
 #ifdef __NR_statx
-        return raw_syscall6(__NR_statx, AT_FDCWD, (long)ctx->path,
-                            0, STATX_BASIC_STATS, (long)&ctx->stx, 0);
+        return raw_syscall6(__NR_statx, AT_FDCWD, (long)ctx->path, 0, STATX_BASIC_STATS, (long)&ctx->stx, 0);
 #else
         return -ENOSYS;
 #endif
     case OP_FACCESSAT:
-        return raw_syscall6(__NR_faccessat, AT_FDCWD, (long)ctx->path,
-                            F_OK, 0, 0, 0);
+        return raw_syscall6(__NR_faccessat, AT_FDCWD, (long)ctx->path, F_OK, 0, 0, 0);
     case OP_FACCESSAT2:
 #ifdef __NR_faccessat2
-        return raw_syscall6(__NR_faccessat2, AT_FDCWD, (long)ctx->path,
-                            F_OK, 0, 0, 0);
+        return raw_syscall6(__NR_faccessat2, AT_FDCWD, (long)ctx->path, F_OK, 0, 0, 0);
 #else
         return -ENOSYS;
 #endif
     case OP_OPENAT:
-        return raw_syscall6(__NR_openat, AT_FDCWD, (long)ctx->path,
-                            ctx->open_flags, 0, 0, 0);
+        return raw_syscall6(__NR_openat, AT_FDCWD, (long)ctx->path, ctx->open_flags, 0, 0, 0);
     case OP_OPENAT2:
 #ifdef __NR_openat2
-        return raw_syscall6(__NR_openat2, AT_FDCWD, (long)ctx->path,
-                            (long)&ctx->how, (long)sizeof(ctx->how), 0, 0);
+        return raw_syscall6(__NR_openat2, AT_FDCWD, (long)ctx->path, (long)&ctx->how, (long)sizeof(ctx->how), 0, 0);
 #else
         return -ENOSYS;
 #endif
     case OP_READLINKAT:
-        return raw_syscall6(__NR_readlinkat, AT_FDCWD, (long)ctx->path,
-                            (long)ctx->linkbuf, (long)sizeof(ctx->linkbuf), 0, 0);
+        return raw_syscall6(__NR_readlinkat, AT_FDCWD, (long)ctx->path, (long)ctx->linkbuf, (long)sizeof(ctx->linkbuf),
+                            0, 0);
     case OP_FSTAT:
 #ifdef __NR_fstat
         if (ctx->existing_fd >= 0) {
-            return raw_syscall6(__NR_fstat, ctx->existing_fd,
-                                (long)&ctx->st, 0, 0, 0, 0);
+            return raw_syscall6(__NR_fstat, ctx->existing_fd, (long)&ctx->st, 0, 0, 0, 0);
         }
 #endif
         return -EBADF;
@@ -249,8 +230,8 @@ struct op_stats {
 
 static volatile long g_sink;
 
-static void run_suite(const char *label, struct bench_ctx *ctx,
-                      size_t warmup, size_t iters, size_t rounds, size_t chunk)
+static void run_suite(const char *label, struct bench_ctx *ctx, size_t warmup, size_t iters, size_t rounds,
+                      size_t chunk)
 {
     size_t chunks_per_round = iters / chunk;
     if (chunks_per_round == 0) {
@@ -276,8 +257,7 @@ static void run_suite(const char *label, struct bench_ctx *ctx,
         if (op_idx == OP_OPENAT || op_idx == OP_OPENAT2) {
             if (stats[op_idx].sample_ret >= 0) {
                 close((int)stats[op_idx].sample_ret);
-                fprintf(stderr,
-                        "warning: %s on %s unexpectedly opened fd (%ld), skipping to avoid close overhead\n",
+                fprintf(stderr, "warning: %s on %s unexpectedly opened fd (%ld), skipping to avoid close overhead\n",
                         op_names[op_idx], ctx->path, stats[op_idx].sample_ret);
                 continue;
             }
@@ -327,32 +307,24 @@ static void run_suite(const char *label, struct bench_ctx *ctx,
         }
     }
 
-    printf("\n[%s] path=%s calls_per_round=%zu rounds=%zu chunk=%zu total_calls=%zu\n",
-           label, ctx->path, chunks_per_round * chunk, rounds, chunk,
-           chunks_per_round * chunk * rounds);
-    printf("%-12s %8s %14s %10s %10s %10s %10s %10s\n",
-           "syscall", "ret", "total_ns", "mean_ns", "p50_ns", "p95_ns", "min_ns", "max_ns");
+    printf("\n[%s] path=%s calls_per_round=%zu rounds=%zu chunk=%zu total_calls=%zu\n", label, ctx->path,
+           chunks_per_round * chunk, rounds, chunk, chunks_per_round * chunk * rounds);
+    printf("%-12s %8s %14s %10s %10s %10s %10s %10s\n", "syscall", "ret", "total_ns", "mean_ns", "p50_ns", "p95_ns",
+           "min_ns", "max_ns");
 
     for (op_idx = 0; op_idx < OP_COUNT; op_idx++) {
         if (!stats[op_idx].active) {
             continue;
         }
         qsort(samples[op_idx], total_samples, sizeof(double), cmp_double);
-        stats[op_idx].mean_ns =
-            (double)stats[op_idx].total_ns / (double)stats[op_idx].total_calls;
+        stats[op_idx].mean_ns = (double)stats[op_idx].total_ns / (double)stats[op_idx].total_calls;
         stats[op_idx].median_ns = percentile_sorted(samples[op_idx], total_samples, 0.50);
         stats[op_idx].p95_ns = percentile_sorted(samples[op_idx], total_samples, 0.95);
         stats[op_idx].min_ns = samples[op_idx][0];
         stats[op_idx].max_ns = samples[op_idx][total_samples - 1];
-        printf("%-12s %8ld %14llu %10.2f %10.2f %10.2f %10.2f %10.2f\n",
-               op_names[op_idx],
-               stats[op_idx].sample_ret,
-               (unsigned long long)stats[op_idx].total_ns,
-               stats[op_idx].mean_ns,
-               stats[op_idx].median_ns,
-               stats[op_idx].p95_ns,
-               stats[op_idx].min_ns,
-               stats[op_idx].max_ns);
+        printf("%-12s %8ld %14llu %10.2f %10.2f %10.2f %10.2f %10.2f\n", op_names[op_idx], stats[op_idx].sample_ret,
+               (unsigned long long)stats[op_idx].total_ns, stats[op_idx].mean_ns, stats[op_idx].median_ns,
+               stats[op_idx].p95_ns, stats[op_idx].min_ns, stats[op_idx].max_ns);
     }
 
     static const struct {
@@ -371,20 +343,15 @@ static void run_suite(const char *label, struct bench_ctx *ctx,
         { OP_FACCESSAT2, OP_GETTID, "faccessat2/gettid" },
     };
 
-    printf("%-22s %12s %12s %12s\n",
-           "pair", "total_ratio", "p50_ratio", "p95_ratio");
+    printf("%-22s %12s %12s %12s\n", "pair", "total_ratio", "p50_ratio", "p95_ratio");
     for (size_t pidx = 0; pidx < sizeof(pairs) / sizeof(pairs[0]); pidx++) {
         const struct op_stats *lhs = &stats[pairs[pidx].lhs];
         const struct op_stats *rhs = &stats[pairs[pidx].rhs];
-        if (!lhs->active || !rhs->active || rhs->total_ns == 0 ||
-            rhs->median_ns <= 0.0 || rhs->p95_ns <= 0.0) {
+        if (!lhs->active || !rhs->active || rhs->total_ns == 0 || rhs->median_ns <= 0.0 || rhs->p95_ns <= 0.0) {
             continue;
         }
-        printf("%-22s %12.4f %12.4f %12.4f\n",
-               pairs[pidx].name,
-               (double)lhs->total_ns / (double)rhs->total_ns,
-               lhs->median_ns / rhs->median_ns,
-               lhs->p95_ns / rhs->p95_ns);
+        printf("%-22s %12.4f %12.4f %12.4f\n", pairs[pidx].name, (double)lhs->total_ns / (double)rhs->total_ns,
+               lhs->median_ns / rhs->median_ns, lhs->p95_ns / rhs->p95_ns);
     }
 
     for (op_idx = 0; op_idx < OP_COUNT; op_idx++) {
@@ -463,8 +430,7 @@ int main(int argc, char **argv)
         CPU_ZERO(&set);
         CPU_SET(pin_cpu, &set);
         if (sched_setaffinity(0, sizeof(set), &set) != 0) {
-            fprintf(stderr, "sched_setaffinity(cpu=%d) failed: %s\n",
-                    pin_cpu, strerror(errno));
+            fprintf(stderr, "sched_setaffinity(cpu=%d) failed: %s\n", pin_cpu, strerror(errno));
             return 1;
         }
     }
@@ -484,16 +450,15 @@ int main(int argc, char **argv)
 
     if (wait_stdin) {
         char line[32];
-        printf("READY pid=%d uid=%u euid=%u cpu=%d\n",
-               getpid(), getuid(), geteuid(), sched_getcpu());
+        printf("READY pid=%d uid=%u euid=%u cpu=%d\n", getpid(), getuid(), geteuid(), sched_getcpu());
         fflush(stdout);
         if (!fgets(line, sizeof(line), stdin)) {
             return 1;
         }
     }
 
-    printf("ENV pid=%d uid=%u euid=%u gid=%u pin_cpu=%d cur_cpu=%d warmup=%zu\n",
-           getpid(), getuid(), geteuid(), getgid(), pin_cpu, sched_getcpu(), warmup);
+    printf("ENV pid=%d uid=%u euid=%u gid=%u pin_cpu=%d cur_cpu=%d warmup=%zu\n", getpid(), getuid(), geteuid(),
+           getgid(), pin_cpu, sched_getcpu(), warmup);
 
     if (!only || strcmp(only, "existing") == 0) {
         struct bench_ctx ctx;
@@ -502,9 +467,7 @@ int main(int argc, char **argv)
         ctx.open_flags = O_RDONLY | O_DIRECTORY;
         ctx.how.flags = (uint64_t)(O_RDONLY | O_DIRECTORY);
         ctx.is_existing = 1;
-        ctx.existing_fd = (int)raw_syscall6(__NR_openat, AT_FDCWD,
-                                            (long)existing_path,
-                                            O_RDONLY, 0, 0, 0);
+        ctx.existing_fd = (int)raw_syscall6(__NR_openat, AT_FDCWD, (long)existing_path, O_RDONLY, 0, 0, 0);
         if (ctx.existing_fd < 0) {
             fprintf(stderr, "open(%s) failed: %d\n", existing_path, ctx.existing_fd);
         }
