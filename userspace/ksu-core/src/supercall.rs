@@ -311,10 +311,7 @@ mod ksud_calls {
     ) -> io::Result<()> {
         cmd.entries = entries.as_mut_ptr() as u64;
         cmd.capacity = u32::try_from(entries.len()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "too many UID policy entries",
-            )
+            io::Error::new(io::ErrorKind::InvalidInput, "too many UID policy entries")
         })?;
         cmd.reserved = [0; 3];
         driver::ksuctl(uapi::KSU_IOCTL_GET_UID_POLICY_SNAPSHOT, cmd)?;
