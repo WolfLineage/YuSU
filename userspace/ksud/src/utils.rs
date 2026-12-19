@@ -288,11 +288,47 @@ pub fn has_magisk() -> bool {
 }
 
 pub fn link_ksud_to_bin() -> Result<()> {
-    let ksu_bin = PathBuf::from(defs::DAEMON_PATH);
-    let ksu_bin_link = PathBuf::from(defs::DAEMON_LINK_PATH);
-    if ksu_bin.exists() && !ksu_bin_link.exists() {
-        std::os::unix::fs::symlink(&ksu_bin, &ksu_bin_link)?;
+    link_ksud_at(
+        Path::new(defs::DAEMON_PATH),
+        Path::new(defs::DAEMON_LINK_PATH),
+    )
+}
+
+fn link_ksud_at(ksu_bin: &Path, ksu_bin_link: &Path) -> Result<()> {
+    if !ksu_bin.exists() {
+        return Ok(());
     }
+
+    match ksu_bin_link.symlink_metadata() {
+        std::result::Result::Ok(meta) if meta.file_type().is_symlink() => {
+            if std::fs::read_link(ksu_bin_link).is_ok_and(|target| target == ksu_bin) {
+                return Ok(());
+            }
+            remove_file(ksu_bin_link).with_context(|| {
+                format!("failed to remove stale symlink {}", ksu_bin_link.display())
+            })?;
+        }
+        std::result::Result::Ok(_) => {
+            bail!(
+                "refusing to replace non-symlink path {} with symlink to {}",
+                ksu_bin_link.display(),
+                ksu_bin.display()
+            );
+        }
+        std::result::Result::Err(err) if err.kind() == NotFound => {}
+        std::result::Result::Err(err) => {
+            return Err(Error::from(err))
+                .with_context(|| format!("failed to inspect {}", ksu_bin_link.display()));
+        }
+    }
+
+    std::os::unix::fs::symlink(ksu_bin, ksu_bin_link).with_context(|| {
+        format!(
+            "failed to create symlink {} -> {}",
+            ksu_bin_link.display(),
+            ksu_bin.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -475,5 +511,91 @@ pub fn detach_process_group(use_init_pgrp: bool) {
     }
     if let Err(e2) = setpgid(None, None) {
         log::error!("failed to set process group: {e2:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_ksud_at;
+    use anyhow::Result;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    use tempfile::tempdir;
+
+    #[test]
+    fn link_ksud_creates_when_missing() -> Result<()> {
+        let dir = tempdir()?;
+        let daemon = dir.path().join("ksud");
+        let link = dir.path().join("bin_ksud");
+        std::fs::write(&daemon, b"new")?;
+
+        link_ksud_at(&daemon, &link)?;
+
+        assert!(link.symlink_metadata()?.file_type().is_symlink());
+        assert_eq!(std::fs::read_link(&link)?, daemon);
+        Ok(())
+    }
+
+    #[test]
+    fn link_ksud_keeps_matching_symlink() -> Result<()> {
+        let dir = tempdir()?;
+        let daemon = dir.path().join("ksud");
+        let link = dir.path().join("bin_ksud");
+        std::fs::write(&daemon, b"new")?;
+        symlink(&daemon, &link)?;
+        let orig_ino = link.symlink_metadata()?.ino();
+
+        link_ksud_at(&daemon, &link)?;
+
+        assert_eq!(std::fs::read_link(&link)?, daemon);
+        assert_eq!(link.symlink_metadata()?.ino(), orig_ino);
+        Ok(())
+    }
+
+    #[test]
+    fn link_ksud_replaces_stale_symlink() -> Result<()> {
+        let dir = tempdir()?;
+        let daemon = dir.path().join("ksud");
+        let legacy = dir.path().join("xnsusd");
+        let link = dir.path().join("bin_ksud");
+        std::fs::write(&daemon, b"new")?;
+        std::fs::write(&legacy, b"old")?;
+        symlink(&legacy, &link)?;
+
+        link_ksud_at(&daemon, &link)?;
+
+        assert_eq!(std::fs::read_link(&link)?, daemon);
+        assert_eq!(std::fs::read(&legacy)?, b"old");
+        Ok(())
+    }
+
+    #[test]
+    fn link_ksud_replaces_dangling_symlink() -> Result<()> {
+        let dir = tempdir()?;
+        let daemon = dir.path().join("ksud");
+        let missing = dir.path().join("gone");
+        let link = dir.path().join("bin_ksud");
+        std::fs::write(&daemon, b"new")?;
+        symlink(&missing, &link)?;
+
+        link_ksud_at(&daemon, &link)?;
+
+        assert_eq!(std::fs::read_link(&link)?, daemon);
+        Ok(())
+    }
+
+    #[test]
+    fn link_ksud_refuses_regular_file() -> Result<()> {
+        let dir = tempdir()?;
+        let daemon = dir.path().join("ksud");
+        let link = dir.path().join("bin_ksud");
+        std::fs::write(&daemon, b"new")?;
+        std::fs::write(&link, b"keep-me")?;
+
+        let res = link_ksud_at(&daemon, &link);
+
+        assert!(res.is_err());
+        assert!(link.symlink_metadata()?.file_type().is_file());
+        assert_eq!(std::fs::read(&link)?, b"keep-me");
+        Ok(())
     }
 }
