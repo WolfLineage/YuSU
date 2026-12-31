@@ -727,30 +727,38 @@ fn collect_module_crcs_in_dirs(
     Ok(())
 }
 
+fn record_kallsyms_crc_symbol(
+    symbol: &str,
+    addr: u64,
+    wanted: &mut HashSet<String>,
+    found: &mut HashMap<String, u64>,
+) -> bool {
+    if let Some(name) = symbol.strip_prefix("__crc_")
+        && wanted.remove(name)
+    {
+        found.insert(name.to_owned(), addr);
+    }
+    !wanted.is_empty()
+}
+
 fn resolve_kernel_crcs(names: &[String]) -> Result<HashMap<String, u64>> {
-    let mut wanted = names
-        .iter()
-        .map(|name| format!("__crc_{name}"))
-        .collect::<HashSet<_>>();
+    let mut wanted = names.iter().cloned().collect::<HashSet<_>>();
     let mut found = HashMap::new();
     if wanted.is_empty() {
         return Ok(found);
     }
     if let Err(error) = for_each_kernel_symbols(|(symbol, addr)| {
-        if let Some(name) = symbol.strip_prefix("__crc_")
-            && wanted.remove(name)
-        {
-            found.insert(name.to_owned(), *addr);
-        }
-        Ok(!wanted.is_empty())
+        Ok(record_kallsyms_crc_symbol(
+            symbol,
+            *addr,
+            &mut wanted,
+            &mut found,
+        ))
     }) {
         log::warn!("Cannot read /proc/kallsyms for __crc_* symbols: {error:#}");
     }
     if !wanted.is_empty() {
-        let mut remaining = wanted
-            .into_iter()
-            .filter_map(|name| name.strip_prefix("__crc_").map(str::to_owned))
-            .collect::<HashSet<_>>();
+        let mut remaining = wanted;
         let release = read_running_release();
         let dirs = module_search_dirs(release.as_deref());
         if let Err(error) =
@@ -1153,6 +1161,51 @@ mod tests {
         );
         assert_eq!(probe_vermagic_in_dirs(&[dir.clone()], Some("6.6.0")), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kallsyms_crc_hit_path_matches_prefixed_symbols() {
+        let mut wanted: HashSet<String> = ["module_layout", "printk", "missing"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut found = HashMap::new();
+        assert!(record_kallsyms_crc_symbol(
+            "__crc_module_layout",
+            0xdead_beef,
+            &mut wanted,
+            &mut found
+        ));
+        assert!(record_kallsyms_crc_symbol(
+            "not_a_crc",
+            1,
+            &mut wanted,
+            &mut found
+        ));
+        assert!(record_kallsyms_crc_symbol(
+            "__crc_printk",
+            0x1234,
+            &mut wanted,
+            &mut found
+        ));
+        assert!(record_kallsyms_crc_symbol(
+            "__crc_extra",
+            9,
+            &mut wanted,
+            &mut found
+        ));
+        assert_eq!(found.get("module_layout"), Some(&0xdead_beef));
+        assert_eq!(found.get("printk"), Some(&0x1234));
+        assert_eq!(wanted.len(), 1);
+        assert!(wanted.contains("missing"));
+        assert!(!record_kallsyms_crc_symbol(
+            "__crc_missing",
+            0x77,
+            &mut wanted,
+            &mut found
+        ));
+        assert_eq!(found.get("missing"), Some(&0x77));
+        assert!(wanted.is_empty());
     }
 
     #[test]
