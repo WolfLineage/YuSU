@@ -3,6 +3,10 @@ name = "ksuinit"
 version = "2.0.0"
 edition.workspace = true
 
+[features]
+default = []
+sidecar = []
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]

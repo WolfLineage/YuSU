@@ -6,6 +6,7 @@ edition.workspace = true
 [features]
 default = []
 ksud-calls = []
+sidecar = []
 archive = [
     "dep:bzip2",
     "dep:flate2",

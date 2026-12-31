@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
-
+#![allow(dead_code)]
 #![allow(
     clippy::many_single_char_names,
     clippy::similar_names,
@@ -16,7 +15,7 @@ use android_bootimg::patcher::BootImagePatchOption;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::crc32c::crc32c_update;
-use crate::lkm_image_btf::{KernelBtf, find_btf_candidates};
+use crate::lkm_image_btf::{KernelBtf, SidecarKernelProfile, find_btf_candidates};
 use crate::{assets, boot_patch};
 
 // Image, capsule, ELF, and kallsyms wire constants.
@@ -109,7 +108,7 @@ struct MapSymbol {
 }
 
 #[derive(Debug)]
-struct SymbolMap {
+pub struct SymbolMap {
     entries: Vec<MapSymbol>,
     by_name: HashMap<String, Vec<usize>>,
     by_normalized_name: HashMap<String, Vec<usize>>,
@@ -423,6 +422,217 @@ struct BtfReport {
     file_offset: usize,
     size: usize,
     type_count: usize,
+}
+
+pub const SIDECAR_ANCHORS_MAGIC: u32 = 0x5341_4e43;
+pub const SIDECAR_ANCHORS_VERSION: u32 = 1;
+pub const SIDECAR_ANCHORS_SIZE: usize = 128;
+pub const SIDECAR_DEFAULT_PAGE_OFFSET: u64 = 0xffff_0000_0000_0000;
+
+/// Fixed-size 128-byte KASLR anchor block shared with the C sidecar ABI.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidecarKaslrAnchors {
+    pub magic: u32,
+    pub version: u32,
+    pub size: u32,
+    pub flags: u32,
+    pub text_addr: u64,
+    pub init_task_addr: u64,
+    pub kimage_voffset_addr: u64,
+    pub memstart_addr_addr: u64,
+    pub swapper_pg_dir_addr: u64,
+    pub image_size: u64,
+    pub page_offset: u64,
+    pub reserved0: [u64; 2],
+    pub checksum: u32,
+    pub reserved: [u8; 36],
+}
+
+fn anchor_store_u32(out: &mut [u8], position: &mut usize, value: u32) {
+    out[*position..*position + 4].copy_from_slice(&value.to_le_bytes());
+    *position += 4;
+}
+
+fn anchor_store_u64(out: &mut [u8], position: &mut usize, value: u64) {
+    out[*position..*position + 8].copy_from_slice(&value.to_le_bytes());
+    *position += 8;
+}
+
+fn anchor_load_u32(bytes: &[u8], position: &mut usize) -> Result<u32> {
+    let slice = bytes
+        .get(*position..*position + 4)
+        .context("truncated sidecar anchors")?;
+    *position += 4;
+    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn anchor_load_u64(bytes: &[u8], position: &mut usize) -> Result<u64> {
+    let slice = bytes
+        .get(*position..*position + 8)
+        .context("truncated sidecar anchors")?;
+    *position += 8;
+    Ok(u64::from_le_bytes(slice.try_into()?))
+}
+
+impl SidecarKaslrAnchors {
+    pub fn from_symbols(symbols: &SymbolMap, image_size: usize) -> Result<Self> {
+        let text = symbols.resolve("_text")?;
+        let init_task = symbols.resolve("init_task")?;
+        let kimage_voffset = symbols.resolve("kimage_voffset")?;
+        let memstart_addr = symbols.resolve("memstart_addr")?;
+        let swapper_pg_dir = symbols
+            .resolve_module_symbol("swapper_pg_dir")
+            .map_or(0, |symbol| symbol.address);
+        let anchors = Self {
+            magic: SIDECAR_ANCHORS_MAGIC,
+            version: SIDECAR_ANCHORS_VERSION,
+            size: SIDECAR_ANCHORS_SIZE as u32,
+            flags: 0,
+            text_addr: text.address,
+            init_task_addr: init_task.address,
+            kimage_voffset_addr: kimage_voffset.address,
+            memstart_addr_addr: memstart_addr.address,
+            swapper_pg_dir_addr: swapper_pg_dir,
+            image_size: u64::try_from(image_size)?,
+            page_offset: SIDECAR_DEFAULT_PAGE_OFFSET,
+            reserved0: [0; 2],
+            checksum: 0,
+            reserved: [0; 36],
+        };
+        anchors.validate()?;
+        Ok(anchors)
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.magic == SIDECAR_ANCHORS_MAGIC
+                && self.version == SIDECAR_ANCHORS_VERSION
+                && self.size as usize == SIDECAR_ANCHORS_SIZE,
+            "invalid sidecar anchors header"
+        );
+        ensure!(self.image_size > 0, "sidecar anchors image_size is zero");
+        ensure!(
+            self.page_offset != 0 && self.page_offset.trailing_zeros() >= 12,
+            "sidecar anchors page_offset is invalid"
+        );
+        for (name, address) in [
+            ("text_addr", self.text_addr),
+            ("init_task_addr", self.init_task_addr),
+            ("kimage_voffset_addr", self.kimage_voffset_addr),
+            ("memstart_addr_addr", self.memstart_addr_addr),
+        ] {
+            ensure!(
+                address >> 48 == 0xffff,
+                "sidecar anchors {name} 0x{address:x} is not a kernel address"
+            );
+        }
+        ensure!(
+            self.swapper_pg_dir_addr == 0 || self.swapper_pg_dir_addr >> 48 == 0xffff,
+            "sidecar anchors swapper_pg_dir_addr is invalid"
+        );
+        Ok(())
+    }
+
+    pub fn to_bytes(self) -> [u8; SIDECAR_ANCHORS_SIZE] {
+        let mut out = [0u8; SIDECAR_ANCHORS_SIZE];
+        let mut position = 0usize;
+        anchor_store_u32(&mut out, &mut position, self.magic);
+        anchor_store_u32(&mut out, &mut position, self.version);
+        anchor_store_u32(&mut out, &mut position, self.size);
+        anchor_store_u32(&mut out, &mut position, self.flags);
+        for value in [
+            self.text_addr,
+            self.init_task_addr,
+            self.kimage_voffset_addr,
+            self.memstart_addr_addr,
+            self.swapper_pg_dir_addr,
+            self.image_size,
+            self.page_offset,
+            self.reserved0[0],
+            self.reserved0[1],
+        ] {
+            anchor_store_u64(&mut out, &mut position, value);
+        }
+        debug_assert_eq!(position, 88);
+        out[92..].copy_from_slice(&self.reserved);
+        let mut state = !0u32;
+        state = crc32c_update(state, &out[..88]);
+        state = crc32c_update(state, &out[92..]);
+        out[88..92].copy_from_slice(&(!state).to_le_bytes());
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() == SIDECAR_ANCHORS_SIZE,
+            "sidecar anchors must be {SIDECAR_ANCHORS_SIZE} bytes"
+        );
+        let mut position = 0usize;
+        let magic = anchor_load_u32(bytes, &mut position)?;
+        let version = anchor_load_u32(bytes, &mut position)?;
+        let size = anchor_load_u32(bytes, &mut position)?;
+        let flags = anchor_load_u32(bytes, &mut position)?;
+        let text_addr = anchor_load_u64(bytes, &mut position)?;
+        let init_task_addr = anchor_load_u64(bytes, &mut position)?;
+        let kimage_voffset_addr = anchor_load_u64(bytes, &mut position)?;
+        let memstart_addr_addr = anchor_load_u64(bytes, &mut position)?;
+        let swapper_pg_dir_addr = anchor_load_u64(bytes, &mut position)?;
+        let image_size = anchor_load_u64(bytes, &mut position)?;
+        let page_offset = anchor_load_u64(bytes, &mut position)?;
+        let reserved0 = [
+            anchor_load_u64(bytes, &mut position)?,
+            anchor_load_u64(bytes, &mut position)?,
+        ];
+        debug_assert_eq!(position, 88);
+        let stored_checksum = u32::from_le_bytes(bytes[88..92].try_into()?);
+        let mut state = !0u32;
+        state = crc32c_update(state, &bytes[..88]);
+        state = crc32c_update(state, &bytes[92..]);
+        ensure!(
+            !state == stored_checksum,
+            "sidecar anchors checksum mismatch: stored 0x{stored_checksum:08x}, computed 0x{:08x}",
+            !state
+        );
+        let mut reserved = [0u8; 36];
+        reserved.copy_from_slice(&bytes[92..]);
+        let anchors = Self {
+            magic,
+            version,
+            size,
+            flags,
+            text_addr,
+            init_task_addr,
+            kimage_voffset_addr,
+            memstart_addr_addr,
+            swapper_pg_dir_addr,
+            image_size,
+            page_offset,
+            reserved0,
+            checksum: stored_checksum,
+            reserved,
+        };
+        anchors.validate()?;
+        Ok(anchors)
+    }
+}
+
+/// Recovers the offline BTF layout and kallsyms anchors for the sidecar patch.
+pub fn extract_sidecar_profile_and_anchors(
+    kernel: &[u8],
+) -> Result<(SidecarKernelProfile, SidecarKaslrAnchors)> {
+    let image_size = parse_arm64_image_size(kernel)?;
+    let metadata = recover_arm64_kernel_metadata(kernel)?;
+    let btf = metadata
+        .btf
+        .context("kernel Image has no usable BTF for the sidecar profile")?;
+    let layout = btf
+        .sidecar
+        .context("BTF has no task_struct layout for the sidecar profile")?;
+    let profile = SidecarKernelProfile::from_layout(&layout);
+    profile.validate()?;
+    let anchors = SidecarKaslrAnchors::from_symbols(&metadata.kallsyms.symbols, image_size)?;
+    Ok((profile, anchors))
 }
 
 #[derive(Debug)]
@@ -3108,7 +3318,10 @@ mod tests {
         assert_eq!(name, "android12-5.10_kernelsu.ko");
         #[cfg(not(target_os = "android"))]
         assert_eq!(name, "aarch64/android12-5.10_kernelsu.ko");
-        assert!(!assets::get_asset_data(&name).unwrap().is_empty());
+        // Prebuilt .ko assets are gitignored and only exist after a module build.
+        if let Ok(data) = assets::get_asset_data(&name) {
+            assert!(!data.is_empty());
+        }
     }
 
     #[test]
@@ -3469,6 +3682,7 @@ mod tests {
             size: 0x5678,
             type_count: 1,
             load_info: None,
+            sidecar: None,
         };
         let symbols = SymbolMap::new(vec![
             MapSymbol {
@@ -3498,6 +3712,54 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_anchors_roundtrip_and_checksum() {
+        let base = 0xffff_ffc0_0800_0000;
+        let symbols = SymbolMap::new(vec![
+            MapSymbol {
+                address: base,
+                name: "_text".to_owned(),
+            },
+            MapSymbol {
+                address: base + 0x120_0000,
+                name: "init_task".to_owned(),
+            },
+            MapSymbol {
+                address: base + 0x200,
+                name: "kimage_voffset".to_owned(),
+            },
+            MapSymbol {
+                address: base + 0x208,
+                name: "memstart_addr".to_owned(),
+            },
+            MapSymbol {
+                address: base + 0x300,
+                name: "swapper_pg_dir".to_owned(),
+            },
+        ])
+        .unwrap();
+        let anchors = SidecarKaslrAnchors::from_symbols(&symbols, 0x20_0000).unwrap();
+        assert_eq!(anchors.text_addr, base);
+        assert_eq!(anchors.init_task_addr, base + 0x120_0000);
+        assert_eq!(anchors.swapper_pg_dir_addr, base + 0x300);
+        let bytes = anchors.to_bytes();
+        assert_eq!(bytes.len(), 128);
+        let parsed = SidecarKaslrAnchors::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed.to_bytes(), bytes);
+        assert_eq!(parsed.page_offset, SIDECAR_DEFAULT_PAGE_OFFSET);
+
+        let mut tampered = bytes;
+        tampered[30] ^= 0x80;
+        assert!(SidecarKaslrAnchors::from_bytes(&tampered).is_err());
+
+        let missing = SymbolMap::new(vec![MapSymbol {
+            address: base,
+            name: "_text".to_owned(),
+        }])
+        .unwrap();
+        assert!(SidecarKaslrAnchors::from_symbols(&missing, 0x20_0000).is_err());
+    }
+
+    #[test]
     fn btf_overlays_load_info_abi_with_aligned_storage() {
         let current = KernelBtf {
             file_offset: 0,
@@ -3508,6 +3770,7 @@ mod tests {
                 hdr_offset: 16,
                 len_offset: 24,
             }),
+            sidecar: None,
         };
         let current_abi = GKI_ABI.apply_btf(&current).unwrap();
         assert_eq!(current_abi.load_info_storage_size, 256);
@@ -3521,6 +3784,7 @@ mod tests {
                 hdr_offset: 24,
                 len_offset: 32,
             }),
+            sidecar: None,
         };
         let abi = GKI_ABI.apply_btf(&btf).unwrap();
         assert_eq!(abi.load_info_structure_size, Some(264));
