@@ -835,7 +835,7 @@ static int do_get_fd_holders(void __user *arg)
 
     capacity = min_t(u32, cmd.capacity, 65536);
     if (capacity) {
-        pids = kvmalloc_array(capacity, sizeof(*pids), GFP_KERNEL);
+        pids = kvcalloc(capacity, sizeof(*pids), GFP_KERNEL);
         if (!pids)
             return -ENOMEM;
     }
