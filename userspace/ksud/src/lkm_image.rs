@@ -34,6 +34,11 @@ const CAPSULE_CRC32C_OFFSET: usize = 112;
 const CAPSULE_DIAG_STAGE_OFFSET: usize = 116;
 const CAPSULE_DIAG_STATUS_OFFSET: usize = 120;
 const CAPSULE_DIAG_END: usize = 128;
+const _: () = {
+    assert!(CAPSULE_DIAG_STAGE_OFFSET == CAPSULE_CRC32C_OFFSET + 4);
+    assert!(CAPSULE_DIAG_STATUS_OFFSET == CAPSULE_DIAG_STAGE_OFFSET + 4);
+    assert!(CAPSULE_DIAG_END == CAPSULE_HEADER_SIZE);
+};
 /// Upper bound of the module params string, excluding the NUL terminator
 const MAX_MODULE_PARAMS_SIZE: usize = 4096;
 const CAPSULE_FLAG_SHN_ABS_FIXUPS: u64 = 1;
@@ -1821,6 +1826,7 @@ fn build_capsule(
         .copy_from_slice(params.as_bytes());
     let crc32c = capsule_crc32c(&data)?;
     write_u32(&mut data, CAPSULE_CRC32C_OFFSET, crc32c)?;
+    verify_capsule_crc32c(&data, crc32c)?;
 
     Ok(Capsule {
         data,
