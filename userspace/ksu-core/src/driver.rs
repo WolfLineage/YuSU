@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
 use crate::uapi;
 
+/// Generic anon-inode name shared with the kernel driver fd (`[eventpoll]`).
+pub const DRIVER_ANON_TARGET: &str = "anon_inode:[eventpoll]";
+
 const MODE_SCAN_ONLY: u8 = 0;
 const MODE_SCAN_OR_REBOOT: u8 = 1;
 
@@ -205,7 +208,7 @@ fn scan_driver_fd(_mode: DriverFdMode) -> io::Result<Option<RawFd>> {
         let Ok(target) = fs::read_link(&link_path) else {
             continue;
         };
-        if target.to_string_lossy().starts_with("anon_inode:") {
+        if target.to_string_lossy() == DRIVER_ANON_TARGET {
             candidates.push(fd_num);
         }
     }

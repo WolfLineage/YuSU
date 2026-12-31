@@ -228,8 +228,7 @@ ksu_bootstrap:
     add x0, x0, :lo12:.Lksu_err_msg
     mov w1, w24
     mov w2, w25
-    ldr x9, =ksu_ext_printk
-    blr x9
+    bl ksu_ext_printk
 
 .Lbootstrap_out:
     ldp x25, x26, [sp], #16

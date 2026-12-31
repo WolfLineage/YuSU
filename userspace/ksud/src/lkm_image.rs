@@ -2508,7 +2508,9 @@ fn inject_image(
     definitions.insert("ksu_has_printk", u64::from(printk_symbol.is_some()));
     definitions.insert(
         "ksu_ext_printk",
-        printk_symbol.as_ref().map_or(0, |symbol| symbol.address),
+        printk_symbol
+            .as_ref()
+            .map_or(image_base, |symbol| symbol.address),
     );
     definitions.insert("ksu_capsule_image_offset", capsule.file_offset as u64);
     definitions.insert("ksu_capsule_size", capsule.data.len() as u64);
@@ -3285,6 +3287,37 @@ mod tests {
                 .contains(&linked.strndup_adapter_address)
         );
         assert_eq!(read_u32(&linked.data, 0).unwrap(), 0xd503_245f);
+    }
+
+    #[test]
+    fn bootstrap_printk_uses_pc_relative_call() {
+        let object = BootstrapObject::parse(BOOTSTRAP_OBJECT).unwrap();
+        let mut call_relocations = 0usize;
+        for section in object
+            .sections
+            .iter()
+            .filter(|section| section.section_type == SHT_RELA)
+        {
+            for index in 0..section.size / ELF64_RELA_SIZE {
+                let offset = section.offset + index * ELF64_RELA_SIZE;
+                let info = read_u64(object.data, offset + 8).unwrap();
+                let relocation_type = info as u32;
+                let symbol_index = usize::try_from(info >> 32).unwrap();
+                if object.symbols[symbol_index].name == "ksu_ext_printk" {
+                    assert_ne!(
+                        relocation_type, R_AARCH64_ABS64,
+                        "ksu_ext_printk must not be loaded via an absolute literal"
+                    );
+                    if relocation_type == R_AARCH64_CALL26 {
+                        call_relocations += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            call_relocations >= 1,
+            "bootstrap must call ksu_ext_printk with R_AARCH64_CALL26"
+        );
     }
 
     #[test]

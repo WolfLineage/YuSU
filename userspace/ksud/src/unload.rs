@@ -76,11 +76,14 @@ fn close_ksu_fds() {
         if fd < 0 {
             continue;
         }
-        let is_tracked = ksu_core::driver::is_ksu_driver_fd(fd)
-            || fs::read_link(entry.path()).is_ok_and(|target| {
-                let target = target.to_string_lossy();
-                target == WRAPPER_ANON_TARGET || target == UID_POLICY_ANON_TARGET
-            });
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        let target = target.to_string_lossy();
+        let is_tracked = (target == ksu_core::driver::DRIVER_ANON_TARGET
+            && ksu_core::driver::is_ksu_driver_fd(fd))
+            || target == WRAPPER_ANON_TARGET
+            || target == UID_POLICY_ANON_TARGET;
         if is_tracked {
             info!("unload: closing fd {fd}");
             unsafe {

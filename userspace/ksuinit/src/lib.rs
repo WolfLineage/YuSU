@@ -557,8 +557,7 @@ fn probe_vermagic_in_dirs(dirs: &[PathBuf], running_release: Option<&str>) -> Op
     None
 }
 
-fn probe_running_vermagic() -> Option<String> {
-    let release = read_running_release();
+fn module_search_dirs(release: Option<&str>) -> Vec<PathBuf> {
     let mut dirs = vec![
         PathBuf::from("/vendor/lib/modules"),
         PathBuf::from("/vendor_dlkm/lib/modules"),
@@ -566,9 +565,15 @@ fn probe_running_vermagic() -> Option<String> {
         PathBuf::from("/system/lib/modules"),
         PathBuf::from("/lib/modules"),
     ];
-    if let Some(release) = &release {
+    if let Some(release) = release {
         dirs.insert(0, Path::new("/lib/modules").join(release));
     }
+    dirs
+}
+
+fn probe_running_vermagic() -> Option<String> {
+    let release = read_running_release();
+    let dirs = module_search_dirs(release.as_deref());
     probe_vermagic_in_dirs(&dirs, release.as_deref())
 }
 
@@ -654,6 +659,74 @@ fn apply_version_crcs(buffer: &mut [u8], crcs: &HashMap<String, u64>) -> Result<
     Ok(patched)
 }
 
+fn module_versions_map(buffer: &[u8]) -> Result<HashMap<String, u64>> {
+    let Some(section) = find_module_section(buffer, "__versions")? else {
+        return Ok(HashMap::new());
+    };
+    if section.size == 0 {
+        return Ok(HashMap::new());
+    }
+    let mut map = HashMap::new();
+    for (entry_offset, name) in module_versions_entries(buffer)? {
+        let raw = buffer
+            .get(entry_offset..entry_offset + 8)
+            .context("__versions CRC outside module buffer")?;
+        let bytes: [u8; 8] = raw.try_into()?;
+        let crc = if section.little_endian {
+            u64::from_le_bytes(bytes)
+        } else {
+            u64::from_be_bytes(bytes)
+        };
+        map.insert(name, crc);
+    }
+    Ok(map)
+}
+
+fn collect_module_crcs_in_dirs(
+    dirs: &[PathBuf],
+    running_release: Option<&str>,
+    wanted: &mut HashSet<String>,
+    found: &mut HashMap<String, u64>,
+) -> Result<()> {
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut candidates = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "ko"))
+            .collect::<Vec<_>>();
+        candidates.sort();
+        for candidate in candidates {
+            if wanted.is_empty() {
+                return Ok(());
+            }
+            let Ok(data) = fs::read(&candidate) else {
+                continue;
+            };
+            if let Some(release) = running_release {
+                let Ok(Some(vermagic)) = read_module_vermagic(&data) else {
+                    continue;
+                };
+                if vermagic.split_whitespace().next().unwrap_or("") != release {
+                    continue;
+                }
+            }
+            let Ok(versions) = module_versions_map(&data) else {
+                continue;
+            };
+            for name in wanted.iter() {
+                if let Some(&crc) = versions.get(name) {
+                    found.insert(name.clone(), crc);
+                }
+            }
+            wanted.retain(|name| !found.contains_key(name));
+        }
+    }
+    Ok(())
+}
+
 fn resolve_kernel_crcs(names: &[String]) -> Result<HashMap<String, u64>> {
     let mut wanted = names
         .iter()
@@ -663,15 +736,29 @@ fn resolve_kernel_crcs(names: &[String]) -> Result<HashMap<String, u64>> {
     if wanted.is_empty() {
         return Ok(found);
     }
-    for_each_kernel_symbols(|(symbol, addr)| {
+    if let Err(error) = for_each_kernel_symbols(|(symbol, addr)| {
         if let Some(name) = symbol.strip_prefix("__crc_")
             && wanted.remove(name)
         {
             found.insert(name.to_owned(), *addr);
         }
         Ok(!wanted.is_empty())
-    })
-    .context("Cannot read /proc/kallsyms for __crc_* symbols")?;
+    }) {
+        log::warn!("Cannot read /proc/kallsyms for __crc_* symbols: {error:#}");
+    }
+    if !wanted.is_empty() {
+        let mut remaining = wanted
+            .into_iter()
+            .filter_map(|name| name.strip_prefix("__crc_").map(str::to_owned))
+            .collect::<HashSet<_>>();
+        let release = read_running_release();
+        let dirs = module_search_dirs(release.as_deref());
+        if let Err(error) =
+            collect_module_crcs_in_dirs(&dirs, release.as_deref(), &mut remaining, &mut found)
+        {
+            log::warn!("Cannot extract __versions CRCs from system modules: {error:#}");
+        }
+    }
     Ok(found)
 }
 
@@ -1065,6 +1152,54 @@ mod tests {
             Some("6.1.10-android14-11 SMP preempt mod_unload modversions aarch64")
         );
         assert_eq!(probe_vermagic_in_dirs(&[dir.clone()], Some("6.6.0")), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_crcs_from_matching_system_module() {
+        let dir = std::env::temp_dir().join(format!(
+            "ksuinit-crc-scan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let module = build_module(
+            "6.1.10-android14-11 SMP preempt mod_unload modversions aarch64",
+            &[("module_layout", 0xdead_beef), ("printk", 0x1234)],
+        );
+        fs::write(dir.join("vendor.ko"), module).unwrap();
+
+        let mut wanted = HashSet::from([
+            "module_layout".to_owned(),
+            "printk".to_owned(),
+            "missing".to_owned(),
+        ]);
+        let mut found = HashMap::new();
+        collect_module_crcs_in_dirs(
+            &[dir.clone()],
+            Some("6.1.10-android14-11"),
+            &mut wanted,
+            &mut found,
+        )
+        .unwrap();
+        assert_eq!(found.get("module_layout"), Some(&0xdead_beef));
+        assert_eq!(found.get("printk"), Some(&0x1234));
+        assert!(wanted.contains("missing"));
+
+        let mut mismatched = HashSet::from(["module_layout".to_owned()]);
+        let mut found_mismatch = HashMap::new();
+        collect_module_crcs_in_dirs(
+            &[dir.clone()],
+            Some("6.6.0-android15"),
+            &mut mismatched,
+            &mut found_mismatch,
+        )
+        .unwrap();
+        assert!(found_mismatch.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
