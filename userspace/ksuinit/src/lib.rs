@@ -90,7 +90,7 @@ const O_NONBLOCK: i32 = 0x800;
 
 #[cfg(target_os = "android")]
 fn raw_init_module(buffer: &[u8], params: &CStr) -> std::io::Result<()> {
-    rustix::system::init_module(buffer, params)
+    rustix::system::init_module(buffer, params).map_err(std::io::Error::from)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -297,7 +297,7 @@ fn module_versions_entries(buffer: &[u8]) -> Result<Vec<(usize, String)>> {
     Ok(entries)
 }
 
-fn apply_version_crcs(buffer: &mut Vec<u8>, crcs: &HashMap<String, u64>) -> Result<usize> {
+fn apply_version_crcs(buffer: &mut [u8], crcs: &HashMap<String, u64>) -> Result<usize> {
     let Some(section) = vermagic_elf::find_module_section(buffer, "__versions")? else {
         return Ok(0);
     };
@@ -351,7 +351,7 @@ fn resolve_kernel_crcs(names: &[String]) -> Result<HashMap<String, u64>> {
 /// CONFIG_MODVERSIONS check still validates `__versions` CRCs (in particular
 /// module_layout). Rewrite those CRCs in place to the running kernel's values
 /// while preserving the section layout and the symbol table.
-fn patch_versions_after_full_binding(buffer: &mut Vec<u8>) -> Result<usize> {
+fn patch_versions_after_full_binding(buffer: &mut [u8]) -> Result<usize> {
     let entries = module_versions_entries(buffer)?;
     if entries.is_empty() {
         return Ok(0);

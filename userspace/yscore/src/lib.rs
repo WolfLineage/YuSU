@@ -14,6 +14,7 @@
 mod archive_jni;
 mod natives;
 mod payload_jni;
+#[cfg(target_os = "android")]
 mod pty;
 
 use std::ffi::c_void;
