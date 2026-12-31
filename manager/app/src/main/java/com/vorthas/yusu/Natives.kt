@@ -63,6 +63,14 @@ object Natives {
     external fun uidShouldUmount(uid: Int): Boolean
 
     /**
+     * Optional sidecar SA channel hooks (sidecar feature builds only).
+     * Return 0 / empty when no sidecar is running.
+     */
+    external fun sidecarStatus(): Int
+    external fun sidecarBootTrace(): String?
+    external fun sidecarRevive(): Boolean
+
+    /**
      * Get the profile of the given package.
      * @param key usually the package name
      * @return return null if failed.

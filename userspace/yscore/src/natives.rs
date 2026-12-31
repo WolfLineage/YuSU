@@ -472,6 +472,74 @@ fn lookup_username(uid: libc::uid_t) -> Option<String> {
     }
 }
 
+#[cfg(feature = "sidecar")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarStatus(
+    _env: JNIEnv<'_>,
+    _thiz: JObject<'_>,
+) -> jint {
+    jint::from(ksu_core::sidecar::probe_running())
+}
+
+#[cfg(feature = "sidecar")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarBootTrace<'local>(
+    env: JNIEnv<'local>,
+    _thiz: JObject<'local>,
+) -> jstring {
+    jni_guard("sidecarBootTrace", ptr::null_mut(), || {
+        let trace = ksu_core::sidecar::load_key(ksu_core::sidecar::SIDECAR_KEY_PATH)
+            .ok()
+            .and_then(|key| ksu_core::sidecar::fetch_boot_trace(&key).ok())
+            .map_or_else(String::new, |bytes| {
+                ksu_core::sidecar::format_boot_trace(&bytes)
+            });
+        Ok(env.new_string(trace)?.into_raw())
+    })
+}
+
+#[cfg(feature = "sidecar")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarRevive(
+    _env: JNIEnv<'_>,
+    _thiz: JObject<'_>,
+) -> jboolean {
+    let path = c"/data/adb/ksud";
+    let Ok(key_path) = CString::new(ksu_core::sidecar::SIDECAR_KEY_PATH) else {
+        return JNI_FALSE;
+    };
+    let argv: [*const libc::c_char; 6] = [
+        c"yusud".as_ptr(),
+        c"sidecar".as_ptr(),
+        c"revive".as_ptr(),
+        c"--key".as_ptr(),
+        key_path.as_ptr(),
+        ptr::null(),
+    ];
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return JNI_FALSE;
+    }
+    if pid == 0 {
+        unsafe {
+            libc::execv(path.as_ptr(), argv.as_ptr());
+            libc::_exit(127);
+        }
+    }
+    let mut status: libc::c_int = 0;
+    loop {
+        let ret = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        if ret < 0 {
+            if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return JNI_FALSE;
+        }
+        break;
+    }
+    jboolean::from(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vorthas_yusu_Natives_getUserName<'local>(
     env: JNIEnv<'local>,

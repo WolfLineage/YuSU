@@ -54,6 +54,10 @@ mod resetprop;
 mod restorecon;
 #[cfg(target_os = "android")]
 mod sepolicy;
+#[cfg(feature = "sidecar")]
+mod sidecar_fdt;
+#[cfg(feature = "sidecar")]
+mod sidecar_patch;
 #[cfg(target_os = "android")]
 mod soft_reboot;
 #[cfg(target_os = "android")]
