@@ -15,8 +15,9 @@ use android_bootimg::parser::BootImage;
 use android_bootimg::patcher::BootImagePatchOption;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
+use crate::crc32c::crc32c_update;
 use crate::lkm_image_btf::{KernelBtf, find_btf_candidates};
-use crate::{assets, boot_patch};
+use crate::{assets, boot_patch, vermagic_elf};
 
 // Image, capsule, ELF, and kallsyms wire constants.
 
@@ -24,9 +25,15 @@ const ARM64_IMAGE_MAGIC_OFFSET: usize = 0x38;
 const ARM64_IMAGE_MAGIC: &[u8; 4] = b"ARM\x64";
 const ARM64_IMAGE_SIZE_OFFSET: usize = 0x10;
 const CAPSULE_MAGIC: &[u8; 8] = b"KSULKM1\0";
-const CAPSULE_VERSION: u32 = 2;
+const CAPSULE_VERSION: u32 = 3;
 const CAPSULE_ALIGNMENT: usize = 4096;
-const CAPSULE_HEADER_SIZE: usize = 112;
+const CAPSULE_HEADER_SIZE: usize = 128;
+/// CRC32C over capsule metadata [0, 112) and payload [128, capsule_size).
+const CAPSULE_CRC32C_OFFSET: usize = 112;
+/// Writable diagnostic record: last bootstrap stage and status/errno.
+const CAPSULE_DIAG_STAGE_OFFSET: usize = 116;
+const CAPSULE_DIAG_STATUS_OFFSET: usize = 120;
+const CAPSULE_DIAG_END: usize = 128;
 /// Upper bound of the module params string, excluding the NUL terminator
 const MAX_MODULE_PARAMS_SIZE: usize = 4096;
 const CAPSULE_FLAG_SHN_ABS_FIXUPS: u64 = 1;
@@ -330,6 +337,7 @@ struct Capsule {
     fixup_offset: usize,
     args_offset: usize,
     args_size: usize,
+    crc32c: u32,
 }
 
 #[derive(Debug)]
@@ -415,6 +423,8 @@ struct BtfReport {
 #[derive(Debug)]
 struct ImageInjectionReport {
     kernel_release: String,
+    module_vermagic_rewritten: bool,
+    printk_symbol: Option<String>,
     btf: Option<BtfReport>,
     kallsyms_layout: &'static str,
     kallsyms_count: usize,
@@ -1044,6 +1054,15 @@ fn parse_arm64_image_size(image: &[u8]) -> Result<usize> {
 
 // GKI ABI and ARM64 patch-site analysis.
 
+/// Extracts the kernel release token from a `Linux version ...` banner.
+fn parse_kernel_release(linux_banner: &str) -> Option<String> {
+    linux_banner
+        .strip_prefix("Linux version ")
+        .and_then(|suffix| suffix.split_whitespace().next())
+        .filter(|release| !release.is_empty())
+        .map(str::to_owned)
+}
+
 fn recover_gki_abi(
     image: &[u8],
     image_base: u64,
@@ -1064,9 +1083,7 @@ fn recover_gki_abi(
         .position(|byte| *byte == 0)
         .context("linux_banner is not a bounded C string in the Image")?;
     let banner = std::str::from_utf8(&bounded[..end]).context("linux_banner is not ASCII")?;
-    let release = banner
-        .strip_prefix("Linux version ")
-        .and_then(|suffix| suffix.split_whitespace().next())
+    let release = parse_kernel_release(banner)
         .context("cannot recover the kernel release from linux_banner")?;
     let mut parts = release.splitn(3, '.');
     let major = parts
@@ -1092,7 +1109,7 @@ fn recover_gki_abi(
         None => GKI_ABI,
     };
     abi.validate()?;
-    Ok((release.to_owned(), abi))
+    Ok((release, abi))
 }
 
 fn decode_bl_target(instruction: u32, source_address: u64) -> Option<u64> {
@@ -1717,6 +1734,28 @@ fn module_sha256(module: &[u8]) -> Result<[u8; 32]> {
     Ok(output)
 }
 
+/// Computes the capsule CRC32C over fixed metadata and content payload,
+/// excluding the CRC field itself and the writable diagnostic record.
+fn capsule_crc32c(data: &[u8]) -> Result<u32> {
+    ensure!(
+        data.len() >= CAPSULE_HEADER_SIZE,
+        "capsule is smaller than its header"
+    );
+    let mut state = !0u32;
+    state = crc32c_update(state, &data[..CAPSULE_CRC32C_OFFSET]);
+    state = crc32c_update(state, &data[CAPSULE_HEADER_SIZE..]);
+    Ok(!state)
+}
+
+fn verify_capsule_crc32c(data: &[u8], expected: u32) -> Result<()> {
+    let actual = capsule_crc32c(data)?;
+    ensure!(
+        actual == expected,
+        "capsule CRC32C mismatch: expected 0x{expected:08x}, got 0x{actual:08x}"
+    );
+    Ok(())
+}
+
 fn build_capsule(
     image_size: usize,
     module: &[u8],
@@ -1780,6 +1819,8 @@ fn build_capsule(
     // The trailing NUL comes from the zero-filled capsule
     data[args_relative_offset..args_relative_offset + params.len()]
         .copy_from_slice(params.as_bytes());
+    let crc32c = capsule_crc32c(&data)?;
+    write_u32(&mut data, CAPSULE_CRC32C_OFFSET, crc32c)?;
 
     Ok(Capsule {
         data,
@@ -1789,6 +1830,7 @@ fn build_capsule(
         fixup_offset: capsule_offset + fixup_relative_offset,
         args_offset: capsule_offset + args_relative_offset,
         args_size,
+        crc32c,
     })
 }
 
@@ -2414,11 +2456,26 @@ fn inject_image(
         &required.linux_banner,
         kernel_btf.as_ref(),
     )?;
+    let printk_symbol = symbols
+        .resolve_module_symbol("_printk")
+        .or_else(|| symbols.resolve_module_symbol("printk"));
     let sites = analyze_patch_sites(&image, &symbols, &required)?;
 
-    let (fixups, unresolved) = collect_module_fixups(module, &symbols, image_base, image_size)?;
+    let mut prepared_module = module.to_vec();
+    let module_vermagic_rewritten =
+        vermagic_elf::replace_module_vermagic_release(&mut prepared_module, &kernel_release)
+            .context("cannot align module vermagic with the target kernel release")?;
+
+    let (fixups, unresolved) =
+        collect_module_fixups(&prepared_module, &symbols, image_base, image_size)?;
     let fixup_bytes = pack_fixups(&fixups)?;
-    let capsule = build_capsule(image_size, module, &fixup_bytes, fixups.len(), params)?;
+    let capsule = build_capsule(
+        image_size,
+        &prepared_module,
+        &fixup_bytes,
+        fixups.len(),
+        params,
+    )?;
     let reserve_extension = capsule
         .image_size
         .checked_sub(image_size)
@@ -2441,6 +2498,12 @@ fn inject_image(
     definitions.insert("ksu_capsule_magic", u64::from_le_bytes(*CAPSULE_MAGIC));
     definitions.insert("ksu_capsule_version", u64::from(CAPSULE_VERSION));
     definitions.insert("ksu_capsule_header_size", CAPSULE_HEADER_SIZE as u64);
+    definitions.insert("ksu_capsule_crc32c", u64::from(capsule.crc32c));
+    definitions.insert("ksu_has_printk", u64::from(printk_symbol.is_some()));
+    definitions.insert(
+        "ksu_ext_printk",
+        printk_symbol.as_ref().map_or(0, |symbol| symbol.address),
+    );
     definitions.insert("ksu_capsule_image_offset", capsule.file_offset as u64);
     definitions.insert("ksu_capsule_size", capsule.data.len() as u64);
     definitions.insert(
@@ -2458,7 +2521,7 @@ fn inject_image(
     definitions.insert("ksu_args_size", capsule.args_size as u64);
     definitions.insert("ksu_reserve_extension", reserve_extension as u64);
     definitions.insert("ksu_page_offset", sites.page_offset);
-    definitions.insert("ksu_module_size", module.len() as u64);
+    definitions.insert("ksu_module_size", prepared_module.len() as u64);
     definitions.insert("ksu_fixup_count", fixups.len() as u64);
     definitions.insert("ksu_load_info_size", gki_abi.load_info_storage_size);
     definitions.insert("ksu_load_info_hdr_offset", gki_abi.load_info_hdr_offset);
@@ -2546,6 +2609,8 @@ fn inject_image(
         image,
         ImageInjectionReport {
             kernel_release,
+            module_vermagic_rewritten,
+            printk_symbol: printk_symbol.map(|symbol| symbol.name),
             btf: kernel_btf.map(|btf| BtfReport {
                 file_offset: btf.file_offset,
                 size: btf.size,
@@ -2699,6 +2764,17 @@ pub fn patch_boot(args: &BootPatchV2Args) -> Result<()> {
     })?;
 
     println!("- Kernel: {}", report.kernel_release);
+    if report.module_vermagic_rewritten {
+        println!(
+            "- Module vermagic: aligned offline to {}",
+            report.kernel_release
+        );
+    }
+    if let Some(symbol) = &report.printk_symbol {
+        println!("- Bootstrap error logging: {symbol}");
+    } else {
+        println!("- Bootstrap error logging: unavailable (no _printk/printk)");
+    }
     if let Some(btf) = report.btf {
         println!(
             "- BTF: v1 at 0x{:x}, {} bytes, {} types",
@@ -3046,6 +3122,20 @@ mod tests {
             read_u32(&capsule.data, 12).unwrap(),
             CAPSULE_HEADER_SIZE as u32
         );
+        assert_eq!(CAPSULE_HEADER_SIZE, 128);
+        assert_eq!(CAPSULE_DIAG_END, CAPSULE_HEADER_SIZE);
+        let crc = read_u32(&capsule.data, CAPSULE_CRC32C_OFFSET).unwrap();
+        assert_eq!(crc, capsule.crc32c);
+        assert_ne!(crc, 0);
+        verify_capsule_crc32c(&capsule.data, crc).unwrap();
+        assert_eq!(
+            read_u32(&capsule.data, CAPSULE_DIAG_STAGE_OFFSET).unwrap(),
+            0
+        );
+        assert_eq!(
+            read_u32(&capsule.data, CAPSULE_DIAG_STATUS_OFFSET).unwrap(),
+            0
+        );
         assert_eq!(read_u64(&capsule.data, 32).unwrap(), module.len() as u64);
         assert_eq!(read_u64(&capsule.data, 48).unwrap(), 1);
         let module_offset = usize::try_from(read_u64(&capsule.data, 24).unwrap()).unwrap();
@@ -3069,6 +3159,111 @@ mod tests {
         assert!(build_capsule(0x20_0000, b"m", &[], 0, "a\0b").is_err());
         let long = "a".repeat(MAX_MODULE_PARAMS_SIZE + 1);
         assert!(build_capsule(0x20_0000, b"m", &[], 0, &long).is_err());
+    }
+
+    #[test]
+    fn capsule_crc32c_rejects_tampered_metadata_and_module() {
+        let module = b"module-bytes-for-crc";
+        let capsule = build_capsule(0x20_0000, module, &[], 0, "").unwrap();
+        let crc = read_u32(&capsule.data, CAPSULE_CRC32C_OFFSET).unwrap();
+        verify_capsule_crc32c(&capsule.data, crc).unwrap();
+
+        let mut tampered_header = capsule.data.clone();
+        tampered_header[32] ^= 0x01; // module_size field
+        assert!(verify_capsule_crc32c(&tampered_header, crc).is_err());
+
+        let mut tampered_module = capsule.data.clone();
+        tampered_module[CAPSULE_HEADER_SIZE + 3] ^= 0x40;
+        assert!(verify_capsule_crc32c(&tampered_module, crc).is_err());
+
+        // The writable diagnostic record lives outside the CRC domain.
+        let mut diagnostic = capsule.data.clone();
+        diagnostic[CAPSULE_DIAG_STAGE_OFFSET..CAPSULE_DIAG_END].fill(0x5a);
+        verify_capsule_crc32c(&diagnostic, crc).unwrap();
+    }
+
+    #[test]
+    fn parses_kernel_release_from_banner() {
+        assert_eq!(
+            parse_kernel_release("Linux version 6.1.157-android14-11-gki-test (build@host)"),
+            Some("6.1.157-android14-11-gki-test".to_owned())
+        );
+        assert_eq!(parse_kernel_release("not a banner"), None);
+        assert_eq!(parse_kernel_release("Linux version "), None);
+    }
+
+    #[test]
+    fn offline_vermagic_relocation_preserves_elf_layout() {
+        let mut module = test_module_with_modinfo(
+            "6.1.10-android14-11 SMP preempt mod_unload modversions aarch64",
+        );
+        let section_count = read_u16(&module, 60).unwrap();
+        let section_table_offset = read_u64(&module, 40).unwrap();
+        let original_text = module[64..68].to_vec();
+        assert!(
+            vermagic_elf::replace_module_vermagic_release(&mut module, "6.1.99-android14-11")
+                .unwrap()
+        );
+        assert_eq!(&module[..4], b"\x7fELF");
+        assert_eq!(read_u16(&module, 16).unwrap(), ET_REL);
+        assert_eq!(read_u16(&module, 18).unwrap(), EM_AARCH64);
+        assert_eq!(read_u16(&module, 60).unwrap(), section_count);
+        assert_eq!(read_u64(&module, 40).unwrap(), section_table_offset);
+        assert_eq!(&module[64..68], original_text.as_slice());
+        // Section table location is unchanged; only .modinfo offset/size moved.
+        assert!(
+            usize::try_from(section_table_offset).unwrap() + usize::from(section_count) * 64
+                <= module.len()
+        );
+        assert_eq!(
+            vermagic_elf::read_module_vermagic(&module)
+                .unwrap()
+                .as_deref(),
+            Some("6.1.99-android14-11 SMP preempt mod_unload modversions aarch64")
+        );
+        assert!(
+            !vermagic_elf::replace_module_vermagic_release(&mut module, "6.1.99-android14-11")
+                .unwrap()
+        );
+    }
+
+    fn test_module_with_modinfo(vermagic: &str) -> Vec<u8> {
+        let shstrtab = b"\0.modinfo\0.text\0.shstrtab\0";
+        let modinfo = format!("license=GPL\0vermagic={vermagic}\0");
+        let text = b"\x01\x02\x03\x04";
+        let text_offset = 64usize;
+        let modinfo_offset = align_up(text_offset + text.len(), 8);
+        let shstr_offset = align_up(modinfo_offset + modinfo.len(), 8);
+        let shoff = align_up(shstr_offset + shstrtab.len(), 8);
+        let mut data = vec![0u8; shoff + 64 * 4];
+        data[..4].copy_from_slice(b"\x7fELF");
+        data[4] = 2;
+        data[5] = 1;
+        data[6] = 1;
+        write_u64(&mut data, 40, shoff as u64).unwrap();
+        data[16..18].copy_from_slice(&ET_REL.to_le_bytes());
+        data[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        data[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+        data[0x3c..0x3e].copy_from_slice(&4u16.to_le_bytes());
+        data[0x3e..0x40].copy_from_slice(&3u16.to_le_bytes());
+        data[text_offset..text_offset + text.len()].copy_from_slice(text);
+        data[modinfo_offset..modinfo_offset + modinfo.len()].copy_from_slice(modinfo.as_bytes());
+        data[shstr_offset..shstr_offset + shstrtab.len()].copy_from_slice(shstrtab);
+        let sections: [(u32, u32, usize, usize); 4] = [
+            (0, 0, 0, 0),
+            (1, 1, modinfo_offset, modinfo.len()),
+            (10, 1, text_offset, text.len()),
+            (16, 3, shstr_offset, shstrtab.len()),
+        ];
+        for (index, (name, ty, offset, size)) in sections.into_iter().enumerate() {
+            let h = shoff + index * 64;
+            write_u32(&mut data, h, name).unwrap();
+            write_u32(&mut data, h + 4, ty).unwrap();
+            write_u64(&mut data, h + 24, offset as u64).unwrap();
+            write_u64(&mut data, h + 32, size as u64).unwrap();
+            write_u64(&mut data, h + 48, 8).unwrap();
+        }
+        data
     }
 
     #[test]

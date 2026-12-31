@@ -18,6 +18,7 @@ mod boot_patch;
 mod cli;
 #[cfg(not(target_os = "android"))]
 mod cli_non_android;
+mod crc32c;
 #[cfg(target_os = "android")]
 mod debug;
 mod defs;
@@ -62,6 +63,8 @@ mod sulog;
 mod unload;
 #[cfg(target_os = "android")]
 mod utils;
+#[path = "../../ksu-core/src/vermagic_elf.rs"]
+mod vermagic_elf;
 
 #[cfg(target_os = "android")]
 pub use ksu_core::uapi as ksu_uapi;
