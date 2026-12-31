@@ -64,8 +64,6 @@ mod sulog;
 mod unload;
 #[cfg(target_os = "android")]
 mod utils;
-#[path = "../../ksu-core/src/vermagic_elf.rs"]
-mod vermagic_elf;
 
 #[cfg(target_os = "android")]
 pub use ksu_core::uapi as ksu_uapi;

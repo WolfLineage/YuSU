@@ -7,6 +7,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+ksuinit = { path = "../ksuinit" }
 clap = { version = "4", features = ["derive"] }
 const_format = "0.2"
 log.workspace = true
@@ -56,6 +57,5 @@ nom = "8"
 derive-new = "0.7"
 getopts = "0.2"
 ksu-core = { path = "../ksu-core", features = ["ksud-calls"] }
-ksuinit = { path = "../ksuinit" }
 adb_client = { git = "https://github.com/KernelSU2/adb_client" }
 prop-rs-android = { git = "https://github.com/KernelSU2/ksu_props", rev = "f5c0e7385634e417092aee53611d9447033045de" }

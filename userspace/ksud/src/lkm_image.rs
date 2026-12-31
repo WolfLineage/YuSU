@@ -17,7 +17,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::crc32c::crc32c_update;
 use crate::lkm_image_btf::{KernelBtf, find_btf_candidates};
-use crate::{assets, boot_patch, vermagic_elf};
+use crate::{assets, boot_patch};
 
 // Image, capsule, ELF, and kallsyms wire constants.
 
@@ -2469,7 +2469,7 @@ fn inject_image(
 
     let mut prepared_module = module.to_vec();
     let module_vermagic_rewritten =
-        vermagic_elf::replace_module_vermagic_release(&mut prepared_module, &kernel_release)
+        ksuinit::replace_module_vermagic_release(&mut prepared_module, &kernel_release)
             .context("cannot align module vermagic with the target kernel release")?;
 
     let (fixups, unresolved) =
@@ -3207,8 +3207,7 @@ mod tests {
         let section_table_offset = read_u64(&module, 40).unwrap();
         let original_text = module[64..68].to_vec();
         assert!(
-            vermagic_elf::replace_module_vermagic_release(&mut module, "6.1.99-android14-11")
-                .unwrap()
+            ksuinit::replace_module_vermagic_release(&mut module, "6.1.99-android14-11").unwrap()
         );
         assert_eq!(&module[..4], b"\x7fELF");
         assert_eq!(read_u16(&module, 16).unwrap(), ET_REL);
@@ -3222,14 +3221,11 @@ mod tests {
                 <= module.len()
         );
         assert_eq!(
-            vermagic_elf::read_module_vermagic(&module)
-                .unwrap()
-                .as_deref(),
+            ksuinit::read_module_vermagic(&module).unwrap().as_deref(),
             Some("6.1.99-android14-11 SMP preempt mod_unload modversions aarch64")
         );
         assert!(
-            !vermagic_elf::replace_module_vermagic_release(&mut module, "6.1.99-android14-11")
-                .unwrap()
+            !ksuinit::replace_module_vermagic_release(&mut module, "6.1.99-android14-11").unwrap()
         );
     }
 
