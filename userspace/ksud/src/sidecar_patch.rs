@@ -230,7 +230,7 @@ pub fn pe_entry_rva(kernel: &[u8]) -> Result<usize> {
         opt_offset + 16 <= kernel.len(),
         "PE optional header truncated"
     );
-    let magic = read_u32_le(kernel, opt_offset)?;
+    let magic = u16::from_le_bytes([kernel[opt_offset], kernel[opt_offset + 1]]) as u32;
     ensure!(
         magic == 0x0000_020b || magic == 0x0000_010b,
         "unsupported PE optional header magic 0x{magic:08x}"
