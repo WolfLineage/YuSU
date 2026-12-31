@@ -47,6 +47,7 @@ mod module_config;
 mod preinit;
 #[cfg(target_os = "android")]
 mod profile;
+mod quarantine;
 #[cfg(target_os = "android")]
 mod resetprop;
 #[cfg(target_os = "android")]

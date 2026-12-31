@@ -153,6 +153,27 @@ enum Commands {
         #[command(subcommand)]
         command: Initrc,
     },
+
+    /// Manage startup quarantine ledger
+    Quarantine {
+        #[command(subcommand)]
+        command: QuarantineCommand,
+    },
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum QuarantineCommand {
+    /// Show ledger stability and pending suspect status
+    Status,
+
+    /// List quarantined modules and features
+    List,
+
+    /// Clear a quarantine entry by module id or feature name
+    Clear {
+        /// module id or feature name
+        id: String,
+    },
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -831,6 +852,40 @@ pub fn run() -> Result<()> {
         },
         Commands::Initrc { command } => match command {
             Initrc::Refresh => regenerate_preinit(),
+        },
+        Commands::Quarantine { command } => match command {
+            QuarantineCommand::Status => {
+                let ledger = crate::quarantine::load_system_ledger();
+                println!("generation: {}", ledger.generation);
+                println!("boot_stable: {}", ledger.boot_stable);
+                println!("pending_failures: {}", ledger.pending_failures);
+                match &ledger.pending_suspect {
+                    Some(suspect) => println!("pending_suspect: {:?}/{}", suspect.kind, suspect.id),
+                    None => println!("pending_suspect: none"),
+                }
+                println!("quarantined: {}", ledger.quarantined.len());
+                Ok(())
+            }
+            QuarantineCommand::List => {
+                let ledger = crate::quarantine::load_system_ledger();
+                if ledger.quarantined.is_empty() {
+                    println!("No quarantined entries");
+                } else {
+                    for entry in &ledger.quarantined {
+                        println!("{:?}\t{}\t{}", entry.kind, entry.id, entry.reason);
+                    }
+                }
+                Ok(())
+            }
+            QuarantineCommand::Clear { id } => {
+                let removed = crate::quarantine::clear_entry(&id)?;
+                if removed == 0 {
+                    println!("No quarantine entry for {id}");
+                } else {
+                    println!("Cleared {removed} entry/entries for {id}");
+                }
+                Ok(())
+            }
         },
     };
 
