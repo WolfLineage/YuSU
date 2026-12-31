@@ -473,6 +473,35 @@ fn lookup_username(uid: libc::uid_t) -> Option<String> {
 }
 
 #[cfg(feature = "sidecar")]
+fn sidecar_jni_key<'local>(
+    env: &mut JNIEnv<'local>,
+    key_path: &JString<'local>,
+) -> Option<[u8; 32]> {
+    if !key_path.is_null() {
+        let path: String = env.get_string(key_path).ok()?.into();
+        if !path.is_empty() {
+            return ksu_core::sidecar::load_key(&path).ok();
+        }
+    }
+    ksu_core::sidecar::load_key(ksu_core::sidecar::SIDECAR_KEY_PATH).ok()
+}
+
+#[cfg(feature = "sidecar")]
+fn sidecar_jni_package<'local>(env: &mut JNIEnv<'local>, package_name: &JString<'local>) -> String {
+    if !package_name.is_null()
+        && let Ok(value) = env.get_string(package_name)
+    {
+        let text: String = value.into();
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    option_env!("KSU_PACKAGE_NAME")
+        .unwrap_or("com.vorthas.yusu")
+        .to_string()
+}
+
+#[cfg(feature = "sidecar")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarStatus(
     _env: JNIEnv<'_>,
@@ -484,12 +513,12 @@ pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarStatus(
 #[cfg(feature = "sidecar")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarBootTrace<'local>(
-    env: JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _thiz: JObject<'local>,
+    key_path: JString<'local>,
 ) -> jstring {
     jni_guard("sidecarBootTrace", ptr::null_mut(), || {
-        let trace = ksu_core::sidecar::load_key(ksu_core::sidecar::SIDECAR_KEY_PATH)
-            .ok()
+        let trace = sidecar_jni_key(&mut env, &key_path)
             .and_then(|key| ksu_core::sidecar::fetch_boot_trace(&key).ok())
             .map_or_else(String::new, |bytes| {
                 ksu_core::sidecar::format_boot_trace(&bytes)
@@ -500,20 +529,25 @@ pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarBootTrace<'local>(
 
 #[cfg(feature = "sidecar")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarRevive(
-    _env: JNIEnv<'_>,
-    _thiz: JObject<'_>,
+pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarRevive<'local>(
+    mut env: JNIEnv<'local>,
+    _thiz: JObject<'local>,
+    key_path: JString<'local>,
+    package_name: JString<'local>,
 ) -> jboolean {
-    let path = c"/data/adb/ksud";
-    let Ok(key_path) = CString::new(ksu_core::sidecar::SIDECAR_KEY_PATH) else {
+    let Some(key) = sidecar_jni_key(&mut env, &key_path) else {
         return JNI_FALSE;
     };
-    let argv: [*const libc::c_char; 6] = [
-        c"yusud".as_ptr(),
-        c"sidecar".as_ptr(),
-        c"revive".as_ptr(),
-        c"--key".as_ptr(),
-        key_path.as_ptr(),
+    let package = sidecar_jni_package(&mut env, &package_name);
+    let Ok(package_c) = CString::new(package) else {
+        return JNI_FALSE;
+    };
+    let path = c"/data/adb/ksud";
+    let argv: [*const libc::c_char; 5] = [
+        c"ksud".as_ptr(),
+        c"late-load".as_ptr(),
+        c"--package-name".as_ptr(),
+        package_c.as_ptr(),
         ptr::null(),
     ];
     let pid = unsafe { libc::fork() };
@@ -521,10 +555,13 @@ pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarRevive(
         return JNI_FALSE;
     }
     if pid == 0 {
-        unsafe {
-            libc::execv(path.as_ptr(), argv.as_ptr());
-            libc::_exit(127);
+        // Child: use the already-loaded key for SA elevation, then exec late-load as uid 0.
+        if ksu_core::sidecar::elevate_current_process(&key).is_ok() {
+            unsafe {
+                libc::execv(path.as_ptr(), argv.as_ptr());
+            }
         }
+        unsafe { libc::_exit(127) };
     }
     let mut status: libc::c_int = 0;
     loop {
@@ -538,6 +575,38 @@ pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarRevive(
         break;
     }
     jboolean::from(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)
+}
+
+#[cfg(not(feature = "sidecar"))]
+#[unsafe(no_mangle)]
+pub const extern "system" fn Java_com_vorthas_yusu_Natives_sidecarStatus(
+    _env: JNIEnv<'_>,
+    _thiz: JObject<'_>,
+) -> jint {
+    0
+}
+
+#[cfg(not(feature = "sidecar"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vorthas_yusu_Natives_sidecarBootTrace<'local>(
+    env: JNIEnv<'local>,
+    _thiz: JObject<'local>,
+    _key_path: JString<'local>,
+) -> jstring {
+    jni_guard("sidecarBootTrace", ptr::null_mut(), || {
+        Ok(env.new_string("")?.into_raw())
+    })
+}
+
+#[cfg(not(feature = "sidecar"))]
+#[unsafe(no_mangle)]
+pub const extern "system" fn Java_com_vorthas_yusu_Natives_sidecarRevive(
+    _env: JNIEnv<'_>,
+    _thiz: JObject<'_>,
+    _key_path: JString<'_>,
+    _package_name: JString<'_>,
+) -> jboolean {
+    JNI_FALSE
 }
 
 #[unsafe(no_mangle)]

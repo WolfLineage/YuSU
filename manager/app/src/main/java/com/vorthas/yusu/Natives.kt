@@ -67,8 +67,8 @@ object Natives {
      * Return 0 / empty when no sidecar is running.
      */
     external fun sidecarStatus(): Int
-    external fun sidecarBootTrace(): String?
-    external fun sidecarRevive(): Boolean
+    external fun sidecarBootTrace(keyPath: String?): String?
+    external fun sidecarRevive(keyPath: String?, packageName: String?): Boolean
 
     /**
      * Get the profile of the given package.
