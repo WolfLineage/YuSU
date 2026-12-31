@@ -215,6 +215,9 @@ enum SidecarCommand {
         /// pass allow_shell=1 when loading kernelsu.ko
         #[arg(long, default_value_t = false)]
         allow_shell: bool,
+        /// KMI override passed through to late-load
+        #[arg(long)]
+        kmi: Option<String>,
     },
 }
 
@@ -714,13 +717,14 @@ fn run_sidecar_command(command: SidecarCommand) -> Result<()> {
             key,
             package_name,
             allow_shell,
+            kmi,
         } => {
             let key = ksu_core::sidecar::load_key(&key)?;
             ksu_core::sidecar::elevate_current_process(&key)?;
             if unsafe { libc::getuid() } != 0 {
                 anyhow::bail!("sidecar elevation did not yield uid 0");
             }
-            crate::late_load::run(&package_name, None, allow_shell)
+            crate::late_load::run(&package_name, kmi, allow_shell)
         }
     }
 }
