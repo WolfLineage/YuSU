@@ -413,6 +413,7 @@ fn quarantine_entry_reason() -> String {
 pub fn post_fs_data_step(
     store: &mut LedgerStore,
     modules_dir: &Path,
+    modules_update_dir: Option<&Path>,
     mut rollback_feature: impl FnMut(&str) -> Result<()>,
 ) -> Result<Option<Quarantined>> {
     let mut ledger = store.load();
@@ -438,15 +439,21 @@ pub fn post_fs_data_step(
 
     match suspect.kind {
         SuspectKind::Module => {
-            let suspect_dir = modules_dir.join(&suspect.id);
-            if suspect_dir.is_dir() {
-                fs::create_dir_all(&suspect_dir).with_context(|| {
-                    format!("cannot access module directory {}", suspect_dir.display())
-                })?;
+            let mut marked = false;
+            for base in [Some(modules_dir), modules_update_dir]
+                .into_iter()
+                .flatten()
+            {
+                let suspect_dir = base.join(&suspect.id);
+                if !suspect_dir.is_dir() {
+                    continue;
+                }
                 let disable_path = suspect_dir.join("disable");
                 fs::write(&disable_path, b"")
                     .with_context(|| format!("cannot write {}", disable_path.display()))?;
-            } else {
+                marked = true;
+            }
+            if !marked {
                 log::warn!(
                     "quarantine: suspect module {} is no longer installed",
                     suspect.id
@@ -479,13 +486,19 @@ pub fn on_post_fs_data() -> Result<Option<Quarantined>> {
     post_fs_data_step(
         &mut store,
         Path::new(crate::defs::MODULE_DIR),
+        Some(Path::new(crate::defs::MODULE_UPDATE_DIR)),
         crate::feature::quarantine_rollback,
     )
 }
 
 /// Removes a quarantine entry (and its generated disable marker / pending
 /// suspect) so the user can retry after fixing the module or feature.
-pub fn clear_entry_at(dir: &Path, modules_dir: Option<&Path>, id: &str) -> Result<usize> {
+pub fn clear_entry_at(
+    dir: &Path,
+    modules_dir: Option<&Path>,
+    modules_update_dir: Option<&Path>,
+    id: &str,
+) -> Result<usize> {
     let mut store = LedgerStore::new(dir);
     let mut ledger = store.load();
     let mut removed = 0usize;
@@ -493,13 +506,13 @@ pub fn clear_entry_at(dir: &Path, modules_dir: Option<&Path>, id: &str) -> Resul
     for entry in entries {
         if entry.id == id {
             removed += 1;
-            if entry.kind == SuspectKind::Module
-                && let Some(modules_dir) = modules_dir
-            {
-                let disable_path = modules_dir.join(&entry.id).join("disable");
-                if disable_path.is_file() {
-                    fs::remove_file(&disable_path)
-                        .with_context(|| format!("cannot remove {}", disable_path.display()))?;
+            if entry.kind == SuspectKind::Module {
+                for base in [modules_dir, modules_update_dir].into_iter().flatten() {
+                    let disable_path = base.join(&entry.id).join("disable");
+                    if disable_path.is_file() {
+                        fs::remove_file(&disable_path)
+                            .with_context(|| format!("cannot remove {}", disable_path.display()))?;
+                    }
                 }
             }
         } else {
@@ -532,6 +545,7 @@ pub fn clear_entry(id: &str) -> Result<usize> {
     clear_entry_at(
         &default_ledger_dir(),
         Some(Path::new(crate::defs::MODULE_DIR)),
+        Some(Path::new(crate::defs::MODULE_UPDATE_DIR)),
         id,
     )
 }
@@ -615,14 +629,14 @@ mod tests {
         record_suspect_at(&dir, SuspectKind::Module, "bad-module").unwrap();
 
         let mut store = LedgerStore::new(&dir);
-        let first = post_fs_data_step(&mut store, &modules_dir, |_| Ok(())).unwrap();
+        let first = post_fs_data_step(&mut store, &modules_dir, None, |_| Ok(())).unwrap();
         assert!(first.is_none());
         let ledger = LedgerStore::new(&dir).load();
         assert_eq!(ledger.pending_failures, 1);
         assert!(!ledger.boot_stable);
         assert!(!modules_dir.join("bad-module/disable").exists());
 
-        let second = post_fs_data_step(&mut store, &modules_dir, |_| Ok(())).unwrap();
+        let second = post_fs_data_step(&mut store, &modules_dir, None, |_| Ok(())).unwrap();
         let entry = second.expect("second failed boot quarantines the suspect");
         assert_eq!(entry.kind, SuspectKind::Module);
         assert_eq!(entry.id, "bad-module");
@@ -637,7 +651,7 @@ mod tests {
         assert_eq!(ledger.quarantined[0].id, "bad-module");
 
         // Next boot is normal and does not count another failure.
-        let third = post_fs_data_step(&mut store, &modules_dir, |_| Ok(())).unwrap();
+        let third = post_fs_data_step(&mut store, &modules_dir, None, |_| Ok(())).unwrap();
         assert!(third.is_none());
         assert_eq!(LedgerStore::new(&dir).load().pending_failures, 0);
         let _ = fs::remove_dir_all(&dir);
@@ -655,11 +669,11 @@ mod tests {
             Ok(())
         };
         assert!(
-            post_fs_data_step(&mut store, &modules_dir, &mut rollback)
+            post_fs_data_step(&mut store, &modules_dir, None, &mut rollback)
                 .unwrap()
                 .is_none()
         );
-        let entry = post_fs_data_step(&mut store, &modules_dir, &mut rollback)
+        let entry = post_fs_data_step(&mut store, &modules_dir, None, &mut rollback)
             .unwrap()
             .unwrap();
         assert_eq!(entry.kind, SuspectKind::Feature);
@@ -686,7 +700,7 @@ mod tests {
         // No pending suspect: boot stage is a no-op.
         let mut store = LedgerStore::new(&dir);
         assert!(
-            post_fs_data_step(&mut store, &dir.join("modules"), |_| Ok(()))
+            post_fs_data_step(&mut store, &dir.join("modules"), None, |_| Ok(()))
                 .unwrap()
                 .is_none()
         );
@@ -701,11 +715,11 @@ mod tests {
         fs::create_dir_all(modules_dir.join("bad-module")).unwrap();
         record_suspect_at(&dir, SuspectKind::Module, "bad-module").unwrap();
         let mut store = LedgerStore::new(&dir);
-        post_fs_data_step(&mut store, &modules_dir, |_| Ok(())).unwrap();
-        post_fs_data_step(&mut store, &modules_dir, |_| Ok(())).unwrap();
+        post_fs_data_step(&mut store, &modules_dir, None, |_| Ok(())).unwrap();
+        post_fs_data_step(&mut store, &modules_dir, None, |_| Ok(())).unwrap();
         assert!(modules_dir.join("bad-module/disable").exists());
         assert_eq!(
-            clear_entry_at(&dir, Some(&modules_dir), "bad-module").unwrap(),
+            clear_entry_at(&dir, Some(&modules_dir), None, "bad-module").unwrap(),
             1
         );
         assert!(!modules_dir.join("bad-module/disable").exists());
