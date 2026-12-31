@@ -685,7 +685,7 @@ mod tests {
         let profile = sample_profile();
         let anchors = sample_anchors();
         let key = [0x11u8; 32];
-        let mut plan = sample_plan();
+        let plan = sample_plan();
         let dtb = [];
         let params = PatchParams {
             boot_image: &boot,
