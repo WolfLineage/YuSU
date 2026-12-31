@@ -10,6 +10,7 @@
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/rcupdate.h>
 
 #include "policy/feature.h"
 #include "feature/module_list_hide.h"
@@ -21,34 +22,47 @@
 static struct mutex *ksu_module_mutex;
 static struct list_head *ksu_modules_list;
 static bool ksu_module_list_hidden;
+/* Serializes hide/restore including the RCU grace period reinit window. */
+static DEFINE_MUTEX(ksu_module_list_lock);
 
 static int module_list_hide_get(u64 *value)
 {
-    *value = ksu_module_list_hidden ? 1 : 0;
+    *value = READ_ONCE(ksu_module_list_hidden) ? 1 : 0;
     return 0;
 }
 
 static int module_list_hide_set(u64 value)
 {
     bool hide = value != 0;
+    bool changed = false;
 
     if (!ksu_module_mutex || !ksu_modules_list)
         return -EOPNOTSUPP;
 
+    mutex_lock(&ksu_module_list_lock);
     mutex_lock(ksu_module_mutex);
     if (hide && !ksu_module_list_hidden) {
         if (!list_empty(&THIS_MODULE->list)) {
-            list_del_init(&THIS_MODULE->list);
-            ksu_module_list_hidden = true;
+            list_del_rcu(&THIS_MODULE->list);
+            WRITE_ONCE(ksu_module_list_hidden, true);
+            changed = true;
         }
     } else if (!hide && ksu_module_list_hidden) {
         if (list_empty(&THIS_MODULE->list))
-            list_add(&THIS_MODULE->list, ksu_modules_list);
-        ksu_module_list_hidden = false;
+            list_add_rcu(&THIS_MODULE->list, ksu_modules_list);
+        WRITE_ONCE(ksu_module_list_hidden, false);
+        changed = true;
     }
     mutex_unlock(ksu_module_mutex);
+    if (hide && changed) {
+        /* Readers of /proc/modules may still hold the old list entry. */
+        synchronize_rcu();
+        INIT_LIST_HEAD(&THIS_MODULE->list);
+    }
+    mutex_unlock(&ksu_module_list_lock);
 
-    pr_info("module_list_hide: %s\n", ksu_module_list_hidden ? "enabled" : "disabled");
+    if (changed)
+        pr_info("module_list_hide: %s\n", hide ? "enabled" : "disabled");
     return 0;
 }
 
@@ -85,15 +99,19 @@ void __exit ksu_module_list_hide_exit(void)
 
 void ksu_restore_module_list(void)
 {
-    if (!ksu_module_mutex || !ksu_modules_list || !ksu_module_list_hidden)
+    if (!ksu_module_mutex || !ksu_modules_list)
         return;
 
+    mutex_lock(&ksu_module_list_lock);
     mutex_lock(ksu_module_mutex);
-    if (list_empty(&THIS_MODULE->list))
-        list_add(&THIS_MODULE->list, ksu_modules_list);
-    ksu_module_list_hidden = false;
+    if (ksu_module_list_hidden) {
+        if (list_empty(&THIS_MODULE->list))
+            list_add_rcu(&THIS_MODULE->list, ksu_modules_list);
+        WRITE_ONCE(ksu_module_list_hidden, false);
+        pr_info("module_list_hide: restored module list entry\n");
+    }
     mutex_unlock(ksu_module_mutex);
-    pr_info("module_list_hide: restored module list entry\n");
+    mutex_unlock(&ksu_module_list_lock);
 }
 
 #else /* !MODULE */

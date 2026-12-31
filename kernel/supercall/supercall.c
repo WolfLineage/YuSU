@@ -207,9 +207,13 @@ void __init ksu_supercalls_init(void)
      */
     if (ksu_syscall_table) {
         ksu_syscall_table_hook(__NR_reboot, (syscall_fn_t)ksu_reboot_syscall_hook, &ksu_reboot_syscall_orig);
-        reboot_syscall_hooked = true;
-        pr_info("reboot syscall table hook installed\n");
-        return;
+        if (READ_ONCE(ksu_syscall_table[__NR_reboot]) == (syscall_fn_t)ksu_reboot_syscall_hook) {
+            reboot_syscall_hooked = true;
+            pr_info("reboot syscall table hook installed\n");
+            return;
+        }
+        pr_warn("reboot syscall table hook did not take effect, falling back to kprobe\n");
+        ksu_reboot_syscall_orig = NULL;
     }
 
     rc = register_kprobe(&reboot_kp);
