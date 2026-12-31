@@ -13,6 +13,7 @@ enum ksu_feature_id {
 
     /* Fork-local IDs start high to avoid rebase renumbering on-disk configs. */
     KSU_FEATURE_AVC_SPOOF = 10003,
+    KSU_FEATURE_MODULE_LIST_HIDE = 10004,
 
     KSU_FEATURE_MAX
 };

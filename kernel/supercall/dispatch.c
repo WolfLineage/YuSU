@@ -27,6 +27,7 @@
 #include "sulog/fd.h"
 #include "supercall/supercall.h"
 #include "infra/symbol_resolver.h"
+#include "feature/module_list_hide.h"
 #include "preinit/preinit.h"
 
 static int do_grant_root(void __user *arg)
@@ -821,6 +822,52 @@ out:
     return ret;
 }
 
+static int do_get_fd_holders(void __user *arg)
+{
+    struct ksu_get_fd_holders_cmd cmd;
+    __s32 *pids = NULL;
+    u32 capacity;
+    int count;
+    int ret = 0;
+
+    if (copy_from_user(&cmd, arg, sizeof(cmd)))
+        return -EFAULT;
+
+    capacity = min_t(u32, cmd.capacity, 65536);
+    if (capacity) {
+        pids = kvmalloc_array(capacity, sizeof(*pids), GFP_KERNEL);
+        if (!pids)
+            return -ENOMEM;
+    }
+
+    count = ksu_collect_fd_holder_pids(pids, capacity);
+    if (count < 0) {
+        ret = count;
+        goto out;
+    }
+    cmd.count = (u32)count;
+    if (pids && count > 0) {
+        u32 to_copy = min_t(u32, cmd.count, capacity);
+        if (to_copy && copy_to_user(u64_to_user_ptr(cmd.pids), pids, (size_t)to_copy * sizeof(*pids))) {
+            ret = -EFAULT;
+            goto out;
+        }
+    }
+    if (copy_to_user(arg, &cmd, sizeof(cmd)))
+        ret = -EFAULT;
+
+out:
+    kvfree(pids);
+    return ret;
+}
+
+static int do_restore_module_list(void __user *arg)
+{
+    (void)arg;
+    ksu_restore_module_list();
+    return 0;
+}
+
 // IOCTL handlers mapping table
 // clang-format off
 static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
@@ -995,6 +1042,18 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
         .perm_check = manager_or_root
     },
     {
+        .cmd = KSU_IOCTL_GET_FD_HOLDERS,
+        .name = "GET_FD_HOLDERS",
+        .handler = do_get_fd_holders,
+        .perm_check = only_root
+    },
+    {
+        .cmd = KSU_IOCTL_RESTORE_MODULE_LIST,
+        .name = "RESTORE_MODULE_LIST",
+        .handler = do_restore_module_list,
+        .perm_check = only_root
+    },
+    {
         .cmd = 0,
         .name = NULL,
         .handler = NULL,
@@ -1010,6 +1069,9 @@ long ksu_supercall_handle_ioctl(const struct file *filp, unsigned int cmd, void 
 #ifdef CONFIG_KSU_DEBUG
     pr_info_ratelimited("ksu ioctl: cmd=0x%x from uid=%d\n", cmd, current_uid().val);
 #endif
+
+    if (cmd == KSU_IOCTL_GET_FD_INFO)
+        return ksu_supercall_get_fd_info(filp, argp);
 
     for (i = 0; ksu_ioctl_handlers[i].handler; i++) {
         if (cmd == ksu_ioctl_handlers[i].cmd) {
@@ -1036,6 +1098,7 @@ void __init ksu_supercall_dump_commands(void)
     for (i = 0; ksu_ioctl_handlers[i].handler; i++) {
         pr_info("  %-18s = 0x%08x\n", ksu_ioctl_handlers[i].name, ksu_ioctl_handlers[i].cmd);
     }
+    pr_info("  %-18s = 0x%08x\n", "GET_FD_INFO", KSU_IOCTL_GET_FD_INFO);
 }
 
 void ksu_supercall_cleanup_state(void)

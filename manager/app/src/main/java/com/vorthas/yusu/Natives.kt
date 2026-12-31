@@ -96,6 +96,8 @@ object Natives {
      */
     external fun isSelinuxHideEnabled(): Boolean
     external fun setSelinuxHideEnabled(enabled: Boolean): Int
+    external fun isModuleListHideEnabled(): Boolean
+    external fun setModuleListHideEnabled(enabled: Boolean): Boolean
 
     /**
      * Get the user name for the uid.

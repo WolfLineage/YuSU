@@ -6,5 +6,6 @@
 
 int ksu_install_file_wrapper(int fd);
 void ksu_file_wrapper_init(void);
+bool ksu_is_file_wrapper_file(const struct file *filp);
 
 #endif // KSU_FILE_WRAPPER_H

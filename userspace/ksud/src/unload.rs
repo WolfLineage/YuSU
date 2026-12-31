@@ -36,46 +36,23 @@ fn find_su_domain_pids() -> Vec<i32> {
     pids
 }
 
+/// Generic anon-inode targets used by the kernel's KernelSU descriptors.
+/// Driver FDs are additionally verified via the read-only ioctl probe.
+const WRAPPER_ANON_TARGET: &str = "anon_inode:[timerfd]";
+const UID_POLICY_ANON_TARGET: &str = "anon_inode:[eventfd]";
+
 /// Find PIDs holding KernelSU driver, wrapper or UID policy file descriptors.
-/// Returns a list of PIDs excluding our own.
+/// The kernel supercall walks every process's files_struct and matches file
+/// operations directly, so no inode-name scanning is needed.
 fn find_ksu_fd_holders() -> Vec<i32> {
     let my_pid = std::process::id() as i32;
-    let mut pids = Vec::new();
-
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return pids;
-    };
-
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|s| s.parse::<i32>().ok()) else {
-            continue;
-        };
-        if pid == my_pid {
-            continue;
-        }
-
-        let fd_dir = format!("/proc/{pid}/fd");
-        let Ok(fds) = fs::read_dir(&fd_dir) else {
-            continue;
-        };
-
-        for fd_entry in fds.flatten() {
-            let link_path = fd_entry.path();
-            if let Ok(target) = fs::read_link(&link_path) {
-                let target_str = target.to_string_lossy();
-                if target_str.contains("[yusu_drv")
-                    || target_str.contains("[yusu_fdw]")
-                    || target_str.contains("[ksu_uid_policy]")
-                {
-                    pids.push(pid);
-                    break;
-                }
-            }
+    match crate::ksucalls::get_fd_holders() {
+        Ok(pids) => pids.into_iter().filter(|pid| *pid != my_pid).collect(),
+        Err(error) => {
+            warn!("unload: get_fd_holders supercall failed: {error:#}");
+            Vec::new()
         }
     }
-
-    pids
 }
 
 fn kill_pids(pids: &[i32], signal: i32) {
@@ -96,16 +73,18 @@ fn close_ksu_fds() {
         let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() else {
             continue;
         };
-        if let Ok(target) = fs::read_link(entry.path()) {
-            let target_str = target.to_string_lossy();
-            if target_str.contains("[yusu_drv")
-                || target_str.contains("[yusu_fdw]")
-                || target_str.contains("[ksu_uid_policy]")
-            {
-                info!("unload: closing fd {fd} -> {target_str}");
-                unsafe {
-                    libc::close(fd);
-                }
+        if fd < 0 {
+            continue;
+        }
+        let is_tracked = ksu_core::driver::is_ksu_driver_fd(fd)
+            || fs::read_link(entry.path()).is_ok_and(|target| {
+                let target = target.to_string_lossy();
+                target == WRAPPER_ANON_TARGET || target == UID_POLICY_ANON_TARGET
+            });
+        if is_tracked {
+            info!("unload: closing fd {fd}");
+            unsafe {
+                libc::close(fd);
             }
         }
     }
@@ -142,7 +121,17 @@ pub fn unload() -> Result<()> {
         kill_pids(&fd_pids, libc::SIGKILL);
     }
 
-    // 3. Close all our own KernelSU fds
+    // 3. Restore the module list entry (if hidden) before unloading, then
+    // close all our own KernelSU fds.
+    info!("unload: disabling module_list_hide...");
+    if let Err(e) =
+        crate::ksucalls::set_feature(crate::feature_id::FeatureId::ModuleListHide as u32, 0)
+    {
+        warn!("unload: failed to disable module_list_hide: {e:#}");
+    }
+    if let Err(e) = crate::ksucalls::restore_module_list() {
+        warn!("unload: failed to restore module list: {e:#}");
+    }
     info!("unload: closing all ksu fds...");
     close_ksu_fds();
 

@@ -5,6 +5,10 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 
+struct file;
+
+bool ksu_uid_policy_is_file(const struct file *filp);
+
 /* Serializes profile and manager changes with snapshots. */
 extern struct mutex ksu_uid_policy_mutex;
 

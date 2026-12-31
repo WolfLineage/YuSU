@@ -423,6 +423,23 @@ pub extern "system" fn Java_com_vorthas_yusu_Natives_setSelinuxHideEnabled(
     supercall::set_selinux_hide_enabled(enabled != 0)
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vorthas_yusu_Natives_isModuleListHideEnabled(
+    _env: JNIEnv<'_>,
+    _thiz: JObject<'_>,
+) -> jboolean {
+    jboolean::from(supercall::is_module_list_hide_enabled())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vorthas_yusu_Natives_setModuleListHideEnabled(
+    _env: JNIEnv<'_>,
+    _thiz: JObject<'_>,
+    enabled: jboolean,
+) -> jboolean {
+    jboolean::from(supercall::set_module_list_hide_enabled(enabled != 0))
+}
+
 fn lookup_username(uid: libc::uid_t) -> Option<String> {
     let mut buf_size: usize = 1024;
     let mut buf = vec![0u8; buf_size];
