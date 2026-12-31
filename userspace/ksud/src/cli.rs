@@ -617,6 +617,9 @@ fn run_sidecar_command(command: SidecarCommand) -> Result<()> {
             let kernel = crate::sidecar_patch::extract_kernel_from_boot_image(&boot_data)?;
             let (profile, anchors) =
                 crate::lkm_image::extract_sidecar_profile_and_anchors(&kernel)?;
+            let required_image_size =
+                crate::sidecar_patch::required_kernel_image_size(kernel.len())?;
+            let anchors = anchors.with_image_size(anchors.image_size.max(required_image_size))?;
             let dtb_path = dtb.unwrap_or_else(|| PathBuf::from("/sys/firmware/fdt"));
             let dtb_data = std::fs::read(&dtb_path)
                 .with_context(|| format!("failed to read DTB {}", dtb_path.display()))?;
@@ -628,7 +631,7 @@ fn run_sidecar_command(command: SidecarCommand) -> Result<()> {
             let plan = crate::sidecar_fdt::plan_layout(
                 &fdt,
                 base,
-                kernel.len() as u64,
+                anchors.image_size,
                 None,
                 4 * 1024 * 1024,
             )?;
@@ -655,6 +658,15 @@ fn run_sidecar_command(command: SidecarCommand) -> Result<()> {
             }
             std::fs::write(&key_path, format!("{}\n", report.key_hex))?;
             let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+            if authorized_uid != 0 {
+                use std::os::unix::ffi::OsStrExt;
+                if let std::result::Result::Ok(path_c) =
+                    std::ffi::CString::new(key_path.as_os_str().as_bytes())
+                {
+                    // Keep the key private to root and the authorized Manager UID.
+                    let _ = unsafe { libc::chown(path_c.as_ptr(), authorized_uid, !0u32) };
+                }
+            }
             println!(
                 "version: {} entry_offset: {} reserved: 0x{:x}..0x{:x}",
                 report.version,

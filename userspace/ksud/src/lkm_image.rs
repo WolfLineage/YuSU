@@ -444,7 +444,8 @@ pub struct SidecarKaslrAnchors {
     pub swapper_pg_dir_addr: u64,
     pub image_size: u64,
     pub page_offset: u64,
-    pub reserved0: [u64; 2],
+    pub va_bits: u64,
+    pub reserved0: u64,
     pub checksum: u32,
     pub reserved: [u8; 36],
 }
@@ -475,8 +476,25 @@ fn anchor_load_u64(bytes: &[u8], position: &mut usize) -> Result<u64> {
     Ok(u64::from_le_bytes(slice.try_into()?))
 }
 
+const fn derive_page_layout_from_text(text_addr: u64) -> (u64, u64) {
+    // 39-bit high-half addresses sign-extend bit 38 through bits 63..39.
+    if (text_addr >> 39) == ((1u64 << 25) - 1) {
+        (u64::MAX << 39, 39)
+    } else {
+        (u64::MAX << 48, 48)
+    }
+}
+
 impl SidecarKaslrAnchors {
     pub fn from_symbols(symbols: &SymbolMap, image_size: usize) -> Result<Self> {
+        Self::from_symbols_with_image(symbols, image_size, None)
+    }
+
+    pub fn from_symbols_with_image(
+        symbols: &SymbolMap,
+        image_size: usize,
+        image: Option<&[u8]>,
+    ) -> Result<Self> {
         let text = symbols.resolve("_text")?;
         let init_task = symbols.resolve("init_task")?;
         let kimage_voffset = symbols.resolve("kimage_voffset")?;
@@ -484,6 +502,20 @@ impl SidecarKaslrAnchors {
         let swapper_pg_dir = symbols
             .resolve_module_symbol("swapper_pg_dir")
             .map_or(0, |symbol| symbol.address);
+        let (fallback_page_offset, fallback_va_bits) = derive_page_layout_from_text(text.address);
+        let mut page_offset = fallback_page_offset;
+        let mut va_bits = fallback_va_bits;
+        if let Some(image) = image
+            && let Ok(memblock) = symbols.resolve("arm64_memblock_init")
+            && let Ok(inferred) = infer_page_offset(image, symbols, text.address, &memblock, 0x8000)
+        {
+            let inferred_bits = u64::from(inferred.trailing_zeros());
+            if (inferred_bits == 39 || inferred_bits == 48) && inferred == u64::MAX << inferred_bits
+            {
+                page_offset = inferred;
+                va_bits = inferred_bits;
+            }
+        }
         let anchors = Self {
             magic: SIDECAR_ANCHORS_MAGIC,
             version: SIDECAR_ANCHORS_VERSION,
@@ -495,13 +527,20 @@ impl SidecarKaslrAnchors {
             memstart_addr_addr: memstart_addr.address,
             swapper_pg_dir_addr: swapper_pg_dir,
             image_size: u64::try_from(image_size)?,
-            page_offset: SIDECAR_DEFAULT_PAGE_OFFSET,
-            reserved0: [0; 2],
+            page_offset,
+            va_bits,
+            reserved0: 0,
             checksum: 0,
             reserved: [0; 36],
         };
         anchors.validate()?;
         Ok(anchors)
+    }
+
+    pub fn with_image_size(mut self, image_size: u64) -> Result<Self> {
+        self.image_size = image_size;
+        self.validate()?;
+        Ok(self)
     }
 
     fn validate(&self) -> Result<()> {
@@ -513,8 +552,17 @@ impl SidecarKaslrAnchors {
         );
         ensure!(self.image_size > 0, "sidecar anchors image_size is zero");
         ensure!(
-            self.page_offset != 0 && self.page_offset.trailing_zeros() >= 12,
-            "sidecar anchors page_offset is invalid"
+            self.va_bits == 39 || self.va_bits == 48,
+            "sidecar anchors va_bits {} is invalid",
+            self.va_bits
+        );
+        ensure!(
+            self.page_offset != 0
+                && self.page_offset == u64::MAX << self.va_bits
+                && self.page_offset.trailing_zeros() == self.va_bits as u32,
+            "sidecar anchors page_offset 0x{:x} does not match va_bits {}",
+            self.page_offset,
+            self.va_bits
         );
         for (name, address) in [
             ("text_addr", self.text_addr),
@@ -549,8 +597,8 @@ impl SidecarKaslrAnchors {
             self.swapper_pg_dir_addr,
             self.image_size,
             self.page_offset,
-            self.reserved0[0],
-            self.reserved0[1],
+            self.va_bits,
+            self.reserved0,
         ] {
             anchor_store_u64(&mut out, &mut position, value);
         }
@@ -580,10 +628,8 @@ impl SidecarKaslrAnchors {
         let swapper_pg_dir_addr = anchor_load_u64(bytes, &mut position)?;
         let image_size = anchor_load_u64(bytes, &mut position)?;
         let page_offset = anchor_load_u64(bytes, &mut position)?;
-        let reserved0 = [
-            anchor_load_u64(bytes, &mut position)?,
-            anchor_load_u64(bytes, &mut position)?,
-        ];
+        let va_bits = anchor_load_u64(bytes, &mut position)?;
+        let reserved0 = anchor_load_u64(bytes, &mut position)?;
         debug_assert_eq!(position, 88);
         let stored_checksum = u32::from_le_bytes(bytes[88..92].try_into()?);
         let mut state = !0u32;
@@ -608,6 +654,7 @@ impl SidecarKaslrAnchors {
             swapper_pg_dir_addr,
             image_size,
             page_offset,
+            va_bits,
             reserved0,
             checksum: stored_checksum,
             reserved,
@@ -631,7 +678,11 @@ pub fn extract_sidecar_profile_and_anchors(
         .context("BTF has no task_struct layout for the sidecar profile")?;
     let profile = SidecarKernelProfile::from_layout(&layout);
     profile.validate()?;
-    let anchors = SidecarKaslrAnchors::from_symbols(&metadata.kallsyms.symbols, image_size)?;
+    let anchors = SidecarKaslrAnchors::from_symbols_with_image(
+        &metadata.kallsyms.symbols,
+        image_size,
+        Some(kernel),
+    )?;
     Ok((profile, anchors))
 }
 
@@ -3745,7 +3796,36 @@ mod tests {
         assert_eq!(bytes.len(), 128);
         let parsed = SidecarKaslrAnchors::from_bytes(&bytes).unwrap();
         assert_eq!(parsed.to_bytes(), bytes);
-        assert_eq!(parsed.page_offset, SIDECAR_DEFAULT_PAGE_OFFSET);
+        assert_eq!(parsed.page_offset, 0xffff_ff80_0000_0000);
+        assert_eq!(parsed.va_bits, 39);
+
+        let base_48 = 0xffff_8000_0800_0000u64;
+        let symbols_48 = SymbolMap::new(vec![
+            MapSymbol {
+                address: base_48,
+                name: "_text".to_owned(),
+            },
+            MapSymbol {
+                address: base_48 + 0x120_0000,
+                name: "init_task".to_owned(),
+            },
+            MapSymbol {
+                address: base_48 + 0x200,
+                name: "kimage_voffset".to_owned(),
+            },
+            MapSymbol {
+                address: base_48 + 0x208,
+                name: "memstart_addr".to_owned(),
+            },
+        ])
+        .unwrap();
+        let anchors_48 = SidecarKaslrAnchors::from_symbols(&symbols_48, 0x20_0000).unwrap();
+        assert_eq!(anchors_48.va_bits, 48);
+        assert_eq!(anchors_48.page_offset, SIDECAR_DEFAULT_PAGE_OFFSET);
+        let parsed_48 = SidecarKaslrAnchors::from_bytes(&anchors_48.to_bytes()).unwrap();
+        assert_eq!(parsed_48.to_bytes(), anchors_48.to_bytes());
+        assert_eq!(parsed_48.va_bits, 48);
+        assert_eq!(parsed_48.page_offset, SIDECAR_DEFAULT_PAGE_OFFSET);
 
         let mut tampered = bytes;
         tampered[30] ^= 0x80;

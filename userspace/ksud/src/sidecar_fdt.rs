@@ -374,6 +374,35 @@ impl Fdt {
     pub fn root_property(&self, name: &str) -> Option<&[u8]> {
         self.root.property(name)
     }
+
+    /// Parses /chosen linux,initrd-start/end range when present.
+    pub fn initrd_range(&self) -> Result<Option<(u64, u64)>> {
+        let Some(chosen) = self
+            .root
+            .children
+            .iter()
+            .find(|child| child.name == "chosen")
+        else {
+            return Ok(None);
+        };
+        let (Some(start), Some(end)) = (
+            chosen.property("linux,initrd-start"),
+            chosen.property("linux,initrd-end"),
+        ) else {
+            return Ok(None);
+        };
+        let parse_number = |value: &[u8]| -> Result<u64> {
+            match value.len() {
+                8 => Ok(u64::from_be_bytes(value.try_into()?)),
+                4 => Ok(u64::from(u32::from_be_bytes(value.try_into()?))),
+                _ => bail!("invalid initrd range property length {}", value.len()),
+            }
+        };
+        let start = parse_number(start)?;
+        let end = parse_number(end)?;
+        ensure!(end > start, "invalid initrd range 0x{start:x}..0x{end:x}");
+        Ok(Some((start, end)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -482,6 +511,9 @@ pub fn plan_layout(
         subtract_range(&mut free, address, end);
     }
     subtract_range(&mut free, kernel_base, kernel_end);
+    if let Some((initrd_start, initrd_end)) = fdt.initrd_range()? {
+        subtract_range(&mut free, initrd_start, initrd_end);
+    }
     if let Some((dtb_addr, dtb_size)) = dtb_range
         && dtb_size > 0
     {
@@ -758,6 +790,31 @@ mod tests {
         assert!(!layout_conflicts(&fdt, 0x8000_0000, 0x400_0000, &plan));
         plan.reserved_base -= 2 * 1024 * 1024;
         assert!(layout_conflicts(&fdt, 0x8000_0000, 0x400_0000, &plan));
+    }
+
+    #[test]
+    fn planner_avoids_chosen_initrd() {
+        let mut builder = FdtBuilder::new();
+        builder.begin("");
+        builder.u32_prop("#address-cells", 2);
+        builder.u32_prop("#size-cells", 2);
+        builder.begin("memory@80000000");
+        builder.reg("reg", 0x8000_0000, 0x2000_0000);
+        builder.end();
+        builder.begin("chosen");
+        builder.prop("linux,initrd-start", &0x8100_0000u64.to_be_bytes());
+        builder.prop("linux,initrd-end", &0x8500_0000u64.to_be_bytes());
+        builder.end();
+        builder.end();
+        let blob = builder.finish(&[]);
+        let fdt = parse_fdt(&blob).unwrap();
+        assert_eq!(
+            fdt.initrd_range().unwrap(),
+            Some((0x8100_0000, 0x8500_0000))
+        );
+        let plan = plan_layout(&fdt, 0x8000_0000, 0x100_0000, None, 4 * 1024 * 1024).unwrap();
+        assert_eq!(plan.reserved_base, 0x8500_0000);
+        assert!(!layout_conflicts(&fdt, 0x8000_0000, 0x100_0000, &plan));
     }
 
     #[test]

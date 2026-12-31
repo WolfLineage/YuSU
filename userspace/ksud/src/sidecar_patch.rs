@@ -6,7 +6,10 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read;
+use std::io::{Cursor, Read};
+
+use android_bootimg::parser::BootImage;
+use android_bootimg::patcher::BootImagePatchOption;
 
 use anyhow::{Context, Result, ensure};
 
@@ -31,6 +34,7 @@ const BOOT_IMAGE_HEADER_SIZE: usize = 4096;
 const BOOT_HEADER_MIN_SIZE: u32 = 1580;
 const BOOT_HEADER_V4_SIZE: u32 = 1584;
 const BOOT_MAGIC: &[u8; 8] = b"ANDROID!";
+const SIDECAR_ARM64_HEADER_SIZE: usize = 64;
 
 const OUTER_FIRMWARE: &[u8] = include_bytes!("../../../sidecar/build/sidecar_outer.bin");
 const INNER_FIRMWARE: &[u8] = include_bytes!("../../../sidecar/build/sidecar_inner.bin");
@@ -86,62 +90,102 @@ fn write_u32_le(data: &mut [u8], offset: usize, value: u32) -> Result<()> {
 pub struct BootImageInfo {
     pub version: u32,
     pub kernel: Vec<u8>,
-    pub tail: Vec<u8>,
 }
 
-/// Parses boot image header v3/v4 and returns the kernel blob and post-kernel tail.
+/// Parses a boot image v3/v4 and decompresses Image.lz4 / Image.gz kernels.
 pub fn parse_boot_image(boot: &[u8]) -> Result<BootImageInfo> {
-    ensure!(
-        boot.len() >= BOOT_IMAGE_HEADER_SIZE + 8,
-        "boot image too small ({} bytes)",
-        boot.len()
-    );
-    ensure!(&boot[..8] == BOOT_MAGIC, "invalid Android boot image magic");
-    let kernel_size = read_u32_le(boot, 8)? as usize;
-    let header_size = read_u32_le(boot, 0x14)?;
-    let version = read_u32_le(boot, 0x28)?;
+    let image = BootImage::parse(boot).context("invalid Android boot image")?;
+    let android_bootimg::parser::BootImageVersion::Android(version) =
+        image.get_header().get_version()
+    else {
+        anyhow::bail!("unsupported boot image type (expected boot v3/v4)");
+    };
     ensure!(
         version == 3 || version == 4,
         "unsupported boot header version {version}"
     );
+    let kernel = image
+        .get_blocks()
+        .get_kernel()
+        .context("boot image does not contain a kernel")?;
+    let mut decompressed = Vec::new();
+    kernel
+        .dump(&mut decompressed, false)
+        .context("failed to decompress boot kernel")?;
     ensure!(
-        header_size >= BOOT_HEADER_MIN_SIZE,
-        "boot header size {header_size} too small"
-    );
-    if version == 4 {
-        ensure!(
-            header_size >= BOOT_HEADER_V4_SIZE,
-            "boot v4 header size {header_size} too small"
-        );
-    }
-    ensure!(
-        header_size as usize <= BOOT_IMAGE_HEADER_SIZE,
-        "boot header size {header_size} exceeds page"
-    );
-    let kernel_end = BOOT_IMAGE_HEADER_SIZE
-        .checked_add(kernel_size)
-        .context("boot image kernel size overflow")?;
-    ensure!(
-        kernel_end <= boot.len(),
-        "boot image kernel ({kernel_size} bytes) exceeds file"
-    );
-    let aligned_kernel_end = BOOT_IMAGE_HEADER_SIZE
-        .checked_add(align_up_usize(kernel_size.max(1), 4096))
-        .context("boot image kernel alignment overflow")?;
-    ensure!(
-        aligned_kernel_end <= boot.len(),
-        "boot image padded kernel exceeds file"
+        decompressed.len() >= SIDECAR_ARM64_HEADER_SIZE,
+        "decompressed kernel is too small"
     );
     Ok(BootImageInfo {
         version,
-        kernel: boot[BOOT_IMAGE_HEADER_SIZE..kernel_end].to_vec(),
-        tail: boot[aligned_kernel_end..].to_vec(),
+        kernel: decompressed,
     })
 }
 
-/// Extracts the kernel blob from a boot image v3/v4.
+/// Extracts the decompressed kernel Image from a boot image v3/v4.
 pub fn extract_kernel_from_boot_image(boot: &[u8]) -> Result<Vec<u8>> {
     Ok(parse_boot_image(boot)?.kernel)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct KernelBlobLayout {
+    outer_offset: usize,
+    inner_offset: usize,
+    manifest_offset: usize,
+    total_kernel: usize,
+}
+
+fn outer_footprint(outer: &[u8]) -> Result<usize> {
+    ensure!(
+        outer.len() >= SIDECAR_ARM64_HEADER_SIZE,
+        "outer firmware is too small"
+    );
+    let outer_image_size = u64::from_le_bytes(
+        outer[0x10..0x18]
+            .try_into()
+            .context("truncated outer image_size field")?,
+    );
+    let header_footprint =
+        usize::try_from(outer_image_size).context("outer image_size overflow")?;
+    ensure!(
+        header_footprint > 0 && header_footprint <= SIDECAR_OUTER_MAX_SIZE,
+        "sidecar outer memory footprint {header_footprint} exceeds limit"
+    );
+    let footprint = header_footprint.max(outer.len());
+    ensure!(
+        footprint <= SIDECAR_OUTER_MAX_SIZE,
+        "sidecar outer footprint {footprint} exceeds {SIDECAR_OUTER_MAX_SIZE}"
+    );
+    Ok(footprint)
+}
+
+fn kernel_blob_layout(kernel_len: usize) -> Result<KernelBlobLayout> {
+    let outer_offset = align_up_usize(kernel_len, 4096);
+    let footprint = outer_footprint(OUTER_FIRMWARE)?;
+    let inner_start = outer_offset
+        .checked_add(footprint)
+        .context("outer footprint offset overflow")?;
+    let inner_offset = align_up_usize(inner_start, 4096);
+    let manifest_start = inner_offset
+        .checked_add(INNER_FIRMWARE.len())
+        .context("inner firmware offset overflow")?;
+    let manifest_offset = align_up_usize(manifest_start, 16);
+    let total_kernel = manifest_offset
+        .checked_add(SIDECAR_MANIFEST_SIZE)
+        .context("kernel blob size overflow")?;
+    Ok(KernelBlobLayout {
+        outer_offset,
+        inner_offset,
+        manifest_offset,
+        total_kernel,
+    })
+}
+
+/// Computes the minimum ARM64 Image header image_size required after appending firmware.
+pub fn required_kernel_image_size(kernel_len: usize) -> Result<u64> {
+    let layout = kernel_blob_layout(kernel_len)?;
+    let aligned = align_up_usize(layout.total_kernel, 4096);
+    Ok(u64::try_from(aligned)?)
 }
 
 /// Encodes an unconditional ARM64 `B` instruction from `source` to `target`.
@@ -293,7 +337,27 @@ pub fn build_manifest(
 /// Patches a boot image v3/v4 kernel blob with sidecar firmware, manifest, and
 /// a branch trampoline at offset 0 or 4. Returns the patched boot image.
 pub fn patch_boot_image(params: &PatchParams<'_>) -> Result<PatchReport> {
-    let boot = parse_boot_image(params.boot_image)?;
+    let boot_image = BootImage::parse(params.boot_image).context("invalid Android boot image")?;
+    let android_bootimg::parser::BootImageVersion::Android(version) =
+        boot_image.get_header().get_version()
+    else {
+        anyhow::bail!("unsupported boot image type (expected boot v3/v4)");
+    };
+    ensure!(
+        version == 3 || version == 4,
+        "unsupported boot header version {version}"
+    );
+    let mut boot_kernel = Vec::new();
+    boot_image
+        .get_blocks()
+        .get_kernel()
+        .context("boot image does not contain a kernel")?
+        .dump(&mut boot_kernel, false)
+        .context("failed to decompress boot kernel")?;
+    ensure!(
+        boot_kernel.len() >= 0x40,
+        "kernel too small to contain an ARM64 Image header"
+    );
     let outer = OUTER_FIRMWARE;
     let inner = INNER_FIRMWARE;
     validate_firmware(outer, inner)?;
@@ -328,27 +392,33 @@ pub fn patch_boot_image(params: &PatchParams<'_>) -> Result<PatchReport> {
         "invalid sidecar KASLR anchors header"
     );
     ensure!(
-        boot.kernel.len() >= 0x40,
-        "kernel too small to contain an ARM64 Image header"
-    );
-    ensure!(
-        read_u32_le(&boot.kernel, 0x38)? == SIDECAR_ARM64_IMAGE_MAGIC,
+        read_u32_le(&boot_kernel, 0x38)? == SIDECAR_ARM64_IMAGE_MAGIC,
         "kernel blob missing ARM64 Image magic"
     );
-    let entry_offset = if boot.kernel.len() >= 2 && &boot.kernel[..2] == b"MZ" {
+    let boot_kernel_len = boot_kernel.len();
+    let layout = kernel_blob_layout(boot_kernel_len)?;
+    let outer_offset = layout.outer_offset;
+    let inner_offset = layout.inner_offset;
+    let manifest_offset = layout.manifest_offset;
+    let total_kernel = layout.total_kernel;
+    let append_offset = u32::try_from(outer_offset).context("kernel blob exceeds 4 GiB")?;
+    let required_image_size = required_kernel_image_size(boot_kernel_len)?;
+    let existing_image_size = u64::from_le_bytes(
+        boot_kernel[0x10..0x18]
+            .try_into()
+            .expect("arm64 image_size field"),
+    );
+    let final_image_size = existing_image_size.max(required_image_size);
+    boot_kernel[0x10..0x18].copy_from_slice(&final_image_size.to_le_bytes());
+    let anchors = params.anchors.with_image_size(final_image_size)?;
+    let entry_offset = if boot_kernel.len() >= 2 && &boot_kernel[..2] == b"MZ" {
         4usize
     } else {
         0usize
     };
-    let target_offset = align_up_usize(boot.kernel.len(), 4096);
-    let append_offset = u32::try_from(target_offset).context("kernel blob exceeds 4 GiB")?;
-    let original_instruction = read_u32_le(&boot.kernel, entry_offset)?;
-    let outer_offset = target_offset;
-    let inner_offset = align_up_usize(outer_offset + outer.len(), 4096);
-    let manifest_offset = align_up_usize(inner_offset + inner.len(), 16);
-    let total_kernel = manifest_offset + SIDECAR_MANIFEST_SIZE;
+    let original_instruction = read_u32_le(&boot_kernel, entry_offset)?;
     let mut kernel_blob = vec![0u8; total_kernel];
-    kernel_blob[..boot.kernel.len()].copy_from_slice(&boot.kernel);
+    kernel_blob[..boot_kernel_len].copy_from_slice(&boot_kernel);
     let encoded_original = encode_entry_trampoline(
         &mut kernel_blob,
         entry_offset,
@@ -382,7 +452,7 @@ pub fn patch_boot_image(params: &PatchParams<'_>) -> Result<PatchReport> {
     let dtb_crc = crc32c(params.dtb);
     let manifest = build_manifest(
         params.profile,
-        params.anchors,
+        &anchors,
         params.auth_key,
         params.plan,
         inner.len(),
@@ -399,22 +469,23 @@ pub fn patch_boot_image(params: &PatchParams<'_>) -> Result<PatchReport> {
     kernel_blob[manifest_offset..manifest_offset + SIDECAR_MANIFEST_SIZE]
         .copy_from_slice(&manifest);
 
-    let mut patched = Vec::with_capacity(
-        BOOT_IMAGE_HEADER_SIZE + align_up_usize(kernel_blob.len(), 4096) + boot.tail.len(),
-    );
-    patched.extend_from_slice(&params.boot_image[..BOOT_IMAGE_HEADER_SIZE]);
-    write_u32_le(&mut patched, 8, u32::try_from(kernel_blob.len())?)?;
-    patched.extend_from_slice(&kernel_blob);
-    let pad = align_up_usize(kernel_blob.len(), 4096) - kernel_blob.len();
-    patched.resize(patched.len() + pad, 0);
-    patched.extend_from_slice(&boot.tail);
+    let mut boot_patcher = BootImagePatchOption::new(&boot_image);
+    // Pass true so the already raw ARM64 Image is written without recompression.
+    boot_patcher.replace_kernel(Box::new(Cursor::new(kernel_blob.clone())), true);
+    let mut repacked = Cursor::new(Vec::with_capacity(
+        params.boot_image.len() + kernel_blob.len(),
+    ));
+    boot_patcher
+        .patch(&mut repacked)
+        .context("failed to repack patched boot image")?;
+    let patched_image = repacked.into_inner();
     let mut key_hex = String::with_capacity(64);
     for byte in params.auth_key {
         let _ = write!(key_hex, "{byte:02x}");
     }
     Ok(PatchReport {
-        patched,
-        version: boot.version,
+        patched: patched_image,
+        version,
         entry_offset: entry_offset as u32,
         original_instruction,
         trampoline_instruction: read_u32_le(&kernel_blob, entry_offset)?,
@@ -518,7 +589,8 @@ mod tests {
             swapper_pg_dir_addr: 0,
             image_size: 0x200_0000,
             page_offset: crate::lkm_image::SIDECAR_DEFAULT_PAGE_OFFSET,
-            reserved0: [0; 2],
+            va_bits: 48,
+            reserved0: 0,
             checksum: 0,
             reserved: [0; 36],
         }
@@ -595,16 +667,23 @@ mod tests {
     }
 
     #[test]
-    fn parses_boot_v3_v4_and_patches_tail() {
+    fn parses_boot_v3_v4_and_decompresses_gzip_roundtrip() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write as _;
         for version in [3u32, 4u32] {
             let kernel = make_kernel(false);
-            let tail = vec![0x5au8; 4096];
-            let boot = make_boot_image(version, &kernel, &tail);
+            let boot = make_boot_image(version, &kernel, &[]);
             let info = parse_boot_image(&boot).unwrap();
             assert_eq!(info.version, version);
             assert_eq!(info.kernel, kernel);
-            assert_eq!(info.tail, tail);
         }
+        let kernel = make_kernel(false);
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&kernel).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let boot = make_boot_image(3, &compressed, &[]);
+        assert_eq!(extract_kernel_from_boot_image(&boot).unwrap(), kernel);
         let mut bad = make_boot_image(3, &make_kernel(false), &[]);
         bad[0] = b'X';
         assert!(parse_boot_image(&bad).is_err());
@@ -615,7 +694,7 @@ mod tests {
         for (version, mz) in [(3u32, false), (4u32, true)] {
             let kernel = make_kernel(mz);
             let original_word = read_u32_le(&kernel, if mz { 4 } else { 0 }).unwrap();
-            let boot = make_boot_image(version, &kernel, b"TAIL");
+            let boot = make_boot_image(version, &kernel, &[]);
             let plan = sample_plan();
             let key = [0x42u8; 32];
             let profile = sample_profile();
@@ -635,15 +714,15 @@ mod tests {
             assert_eq!(report.version, version);
             assert_eq!(report.entry_offset, if mz { 4 } else { 0 });
             assert_eq!(report.original_instruction, original_word);
-            let info = parse_boot_image(&report.patched).unwrap();
-            assert_eq!(info.tail, b"TAIL");
+            assert!(report.inner_offset >= report.outer_offset + SIDECAR_OUTER_MAX_SIZE as u32);
+            let patched_kernel = extract_kernel_from_boot_image(&report.patched).unwrap();
             // Trampoline jumps to appended outer firmware entry (outer + 0x80).
             let entry_offset = report.entry_offset as usize;
-            let word = read_u32_le(&info.kernel, entry_offset).unwrap();
+            let word = read_u32_le(&patched_kernel, entry_offset).unwrap();
             let target = entry_offset as i64 + decode_branch_offset(word).unwrap();
             assert_eq!(target, i64::from(report.append_offset) + 0x80);
             // Outer firmware bytes and meta are embedded at append_offset.
-            let outer = &info.kernel[report.append_offset as usize
+            let outer = &patched_kernel[report.append_offset as usize
                 ..report.append_offset as usize + OUTER_FIRMWARE.len()];
             assert_eq!(&outer[..8], &OUTER_FIRMWARE[..8]);
             assert_eq!(
@@ -654,7 +733,7 @@ mod tests {
                 read_u32_le(outer, SIDECAR_OUTER_META_OFFSET + 12).unwrap(),
                 report.entry_offset
             );
-            let inner_bytes = &info.kernel
+            let inner_bytes = &patched_kernel
                 [report.inner_offset as usize..report.inner_offset as usize + INNER_FIRMWARE.len()];
             assert_eq!(inner_bytes, INNER_FIRMWARE);
             let manifest = &report.manifest;
@@ -671,12 +750,71 @@ mod tests {
             state = crc32c_update(state, &manifest[500..]);
             assert_eq!(!state, stored);
             // Restoring the entry instruction returns the original kernel word.
-            let mut restored = info.kernel.clone();
+            let mut restored = patched_kernel.clone();
             restore_entry_trampoline(&mut restored, entry_offset, report.original_instruction)
                 .unwrap();
             assert_eq!(read_u32_le(&restored, entry_offset).unwrap(), original_word);
+            // Header image_size was expanded and synced into manifest anchors.
+            let header_size = u64::from_le_bytes(patched_kernel[0x10..0x18].try_into().unwrap());
+            assert_eq!(
+                header_size,
+                required_kernel_image_size(kernel.len())
+                    .unwrap()
+                    .max(0x2000)
+            );
+            let manifest_anchor_image_size =
+                u64::from_le_bytes(manifest[336 + 56..336 + 64].try_into().unwrap());
+            assert_eq!(manifest_anchor_image_size, header_size);
             assert!(describe_flash_safety("out.img").contains("fastboot boot"));
         }
+    }
+
+    #[test]
+    fn patch_gzip_compressed_boot_image_roundtrip() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write as _;
+        let kernel = make_kernel(false);
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&kernel).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let boot = make_boot_image(4, &compressed, &[]);
+        let profile = sample_profile();
+        let anchors = sample_anchors();
+        let key = [0x5au8; 32];
+        let plan = sample_plan();
+        let dtb = vec![0x22u8; 32];
+        let params = PatchParams {
+            boot_image: &boot,
+            profile: &profile,
+            anchors: &anchors,
+            auth_key: &key,
+            plan: &plan,
+            dtb: &dtb,
+            authorized_uid: 1000,
+            failover: true,
+        };
+        let report = patch_boot_image(&params).unwrap();
+        let decompressed = extract_kernel_from_boot_image(&report.patched).unwrap();
+        let mut raw_out = Vec::new();
+        let parsed = BootImage::parse(&report.patched).unwrap();
+        parsed
+            .get_blocks()
+            .get_kernel()
+            .unwrap()
+            .dump(&mut raw_out, true)
+            .unwrap();
+        assert_eq!(raw_out, decompressed);
+        assert_eq!(
+            read_u32_le(&decompressed, report.entry_offset as usize).unwrap(),
+            report.trampoline_instruction
+        );
+        let decompressed_image_size =
+            u64::from_le_bytes(decompressed[0x10..0x18].try_into().unwrap());
+        assert_eq!(
+            decompressed_image_size,
+            required_kernel_image_size(kernel.len()).unwrap()
+        );
     }
 
     #[test]
