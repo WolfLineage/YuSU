@@ -212,6 +212,38 @@ pub fn decode_branch_offset(word: u32) -> Result<i64> {
     Ok(i64::from(signed) * 4)
 }
 
+/// Parses a PE32/PE32+ header and returns the entry point RVA.
+/// Android kernel images may be PE binaries whose entry point is not at
+/// offset 0 or 4, so the trampoline must be placed at the real entry RVA.
+pub fn pe_entry_rva(kernel: &[u8]) -> Result<usize> {
+    ensure!(
+        kernel.len() >= 0x40 && &kernel[..2] == b"MZ",
+        "kernel is not an MZ/PE image"
+    );
+    let pe_offset = read_u32_le(kernel, 0x3c)? as usize;
+    ensure!(
+        pe_offset + 24 <= kernel.len() && &kernel[pe_offset..pe_offset + 4] == b"PE\0\0",
+        "invalid PE signature at 0x{pe_offset:x}"
+    );
+    let opt_offset = pe_offset + 24;
+    ensure!(
+        opt_offset + 16 <= kernel.len(),
+        "PE optional header truncated"
+    );
+    let magic = read_u32_le(kernel, opt_offset)?;
+    ensure!(
+        magic == 0x0000_020b || magic == 0x0000_010b,
+        "unsupported PE optional header magic 0x{magic:08x}"
+    );
+    let entry_rva = read_u32_le(kernel, opt_offset + 16)? as usize;
+    ensure!(entry_rva > 0, "PE entry RVA is zero");
+    ensure!(
+        entry_rva + 4 <= kernel.len(),
+        "PE entry RVA 0x{entry_rva:x} outside kernel blob"
+    );
+    Ok(entry_rva)
+}
+
 /// Patches the kernel entry instruction at `entry_offset` to branch to
 /// `target_offset` within the kernel blob, returning the original instruction.
 pub fn encode_entry_trampoline(
@@ -220,8 +252,8 @@ pub fn encode_entry_trampoline(
     target_offset: usize,
 ) -> Result<u32> {
     ensure!(
-        entry_offset == 0 || entry_offset == 4,
-        "kernel entry offset must be 0 or 4, got {entry_offset}"
+        entry_offset.is_multiple_of(4),
+        "kernel entry offset must be 4-byte aligned, got {entry_offset}"
     );
     ensure!(
         target_offset.is_multiple_of(4),
@@ -245,8 +277,12 @@ pub fn restore_entry_trampoline(
     original_instruction: u32,
 ) -> Result<()> {
     ensure!(
-        entry_offset == 0 || entry_offset == 4,
-        "kernel entry offset must be 0 or 4"
+        entry_offset.is_multiple_of(4),
+        "kernel entry offset must be 4-byte aligned, got {entry_offset}"
+    );
+    ensure!(
+        entry_offset + 4 <= kernel.len(),
+        "kernel entry offset outside kernel"
     );
     write_u32_le(kernel, entry_offset, original_instruction)
 }
@@ -411,7 +447,7 @@ pub fn patch_boot_image(params: &PatchParams<'_>) -> Result<PatchReport> {
     boot_kernel[0x10..0x18].copy_from_slice(&final_image_size.to_le_bytes());
     let anchors = params.anchors.with_image_size(final_image_size)?;
     let entry_offset = if boot_kernel.len() >= 2 && &boot_kernel[..2] == b"MZ" {
-        4usize
+        pe_entry_rva(&boot_kernel)?
     } else {
         0usize
     };
@@ -647,6 +683,18 @@ mod tests {
         let mut kernel = vec![0u8; 0x3000];
         if mz {
             kernel[0..2].copy_from_slice(b"MZ");
+            // Minimal PE32+ header with entry RVA 4 so the patcher resolves the
+            // real entry point rather than assuming offset 4.
+            kernel[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            kernel[0x40..0x44].copy_from_slice(b"PE\0\0");
+            kernel[0x44..0x46].copy_from_slice(&0xaa64u16.to_le_bytes());
+            kernel[0x46..0x48].copy_from_slice(&2u16.to_le_bytes());
+            kernel[0x48..0x4a].copy_from_slice(&0u16.to_le_bytes());
+            kernel[0x4a..0x4c].copy_from_slice(&0u16.to_le_bytes());
+            kernel[0x4c..0x50].copy_from_slice(&0u32.to_le_bytes());
+            // PE optional header begins at PE signature + 24 = 0x58.
+            kernel[0x58..0x5a].copy_from_slice(&0x020bu16.to_le_bytes());
+            kernel[0x58 + 16..0x58 + 20].copy_from_slice(&4u32.to_le_bytes());
             kernel[4..8].copy_from_slice(&0xd503_201fu32.to_le_bytes());
         } else {
             kernel[0..4].copy_from_slice(&0xd503_201fu32.to_le_bytes());
