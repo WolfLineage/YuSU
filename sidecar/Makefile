@@ -16,7 +16,7 @@ FW_CFLAGS ?= -ffreestanding -nostdlib -fno-pic -fno-pie -fno-builtin -fno-stack-
 
 BUILD := build
 HOST_TESTS := $(BUILD)/test_abi_layout $(BUILD)/test_fdt $(BUILD)/test_arm64_pt \
-	$(BUILD)/test_kaslr_anchors $(BUILD)/test_sa_auth_elevate
+	$(BUILD)/test_kaslr_anchors $(BUILD)/test_sa_auth_elevate $(BUILD)/test_arm64_image
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -37,6 +37,11 @@ $(BUILD)/test_sa_auth_elevate: tests/test_sa_auth_elevate.c resident/sa_mailbox.
 		resident/arm64_pt.c resident/hmac_sha256.c tests/mock_physmem.c resident/resident.h | $(BUILD)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ tests/test_sa_auth_elevate.c resident/sa_mailbox.c \
 		resident/cred_elevate.c resident/arm64_pt.c resident/hmac_sha256.c tests/mock_physmem.c
+
+$(BUILD)/test_arm64_image: tests/test_arm64_image.c boot/boot_common.h abi/sidecar_abi.h \
+		$(BUILD)/sidecar_inner.bin | $(BUILD)
+	$(HOST_CC) $(HOST_CFLAGS) -DSIDECAR_INNER_BIN_PATH='"$(BUILD)/sidecar_inner.bin"' \
+		-o $@ tests/test_arm64_image.c
 
 host-test: $(HOST_TESTS)
 	@set -e; for test in $(HOST_TESTS); do echo "== $$test"; "./$$test"; done

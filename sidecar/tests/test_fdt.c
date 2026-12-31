@@ -157,6 +157,208 @@ static uint32_t build_fdt(uint8_t *out, uint32_t capacity) {
     return total;
 }
 
+
+static void put_be64(uint8_t *out, uint64_t value) {
+    put_be32(out, (uint32_t)(value >> 32));
+    put_be32(out + 4, (uint32_t)value);
+}
+
+static void emit_prop_u64(const char *name, uint64_t value) {
+    uint8_t bytes[8];
+    put_be64(bytes, value);
+    emit_prop(name, bytes, 8);
+}
+
+static uint32_t build_fdt_v2(uint8_t *out, uint32_t capacity) {
+    memset(g_struct, 0, sizeof(g_struct));
+    memset(g_strings, 0, sizeof(g_strings));
+    g_struct_len = 0;
+    g_strings_len = 1;
+
+    emit_node("");
+    emit_prop_u32("#address-cells", 2);
+    emit_prop_u32("#size-cells", 2);
+
+    emit_node("cpus");
+    emit_prop_u32("#address-cells", 1);
+    emit_prop_u32("#size-cells", 0);
+    for (uint32_t cpu = 0; cpu < 3; cpu++) {
+        char name[16];
+        snprintf(name, sizeof(name), "cpu@%u", cpu);
+        emit_node(name);
+        emit_prop_u32("reg", cpu);
+        if (cpu != 1)
+            emit_prop("status", "okay", 5);
+        uint32_t capacity_value = cpu == 0 ? 1024u : (cpu == 1 ? 512u : 768u);
+        emit_prop_u32("capacity-dmips-mhz", capacity_value);
+        emit_end_node();
+    }
+    emit_node("cpu-map");
+    emit_end_node();
+    emit_end_node();
+
+    emit_node("psci");
+    emit_prop("compatible", "arm,psci-1.0", 14);
+    emit_prop("method", "hvc", 4);
+    emit_end_node();
+
+    emit_node("memory@80000000");
+    {
+        uint8_t reg[32];
+        put_be32(reg + 0, 0);
+        put_be32(reg + 4, 0x80000000u);
+        put_be32(reg + 8, 0);
+        put_be32(reg + 12, 0x40000000u);
+        put_be32(reg + 16, 0);
+        put_be32(reg + 20, 0xa0000000u);
+        put_be32(reg + 24, 0);
+        put_be32(reg + 28, 0x20000000u);
+        emit_prop("reg", reg, sizeof(reg));
+    }
+    emit_end_node();
+
+    emit_node("soc");
+    emit_prop_u32("#address-cells", 2);
+    emit_prop_u32("#size-cells", 2);
+    emit_prop("compatible", "simple-bus", 11);
+    {
+        uint8_t ranges[24];
+        put_be64(ranges + 0, 0x0ull);
+        put_be64(ranges + 8, 0x10000000ull);
+        put_be64(ranges + 16, 0x40000000ull);
+        emit_prop("ranges", ranges, sizeof(ranges));
+    }
+    emit_node("interrupt-controller@dead");
+    emit_prop("compatible", "vendor,not-gic", 14);
+    {
+        uint8_t bogus_reg[32];
+        memset(bogus_reg, 0x7f, sizeof(bogus_reg));
+        emit_prop("reg", bogus_reg, sizeof(bogus_reg));
+    }
+    emit_end_node();
+    emit_node("interrupt-controller@0");
+    emit_prop("compatible", "vendor,bus\0arm,gic-v3", 22);
+    {
+        uint8_t reg[32];
+        put_be32(reg + 0, 0);
+        put_be32(reg + 4, 0x00000000u);
+        put_be32(reg + 8, 0);
+        put_be32(reg + 12, 0x10000u);
+        put_be32(reg + 16, 0);
+        put_be32(reg + 20, 0x00040000u);
+        put_be32(reg + 24, 0);
+        put_be32(reg + 28, 0x200000u);
+        emit_prop("reg", reg, sizeof(reg));
+    }
+    emit_end_node();
+    emit_end_node();
+
+    emit_node("chosen");
+    emit_prop_u64("linux,initrd-start", 0x88000000ull);
+    emit_prop_u64("linux,initrd-end", 0x88800000ull);
+    emit_end_node();
+
+    emit_end_node();
+    emit_u32(FDT_END);
+
+    uint32_t off_rsv = 40;
+    uint32_t off_struct = 56;
+    uint32_t off_strings = off_struct + g_struct_len;
+    uint32_t total = off_strings + g_strings_len;
+    if (total > capacity)
+        return 0;
+    memset(out, 0, total);
+    put_be32(out + 0, FDT_MAGIC);
+    put_be32(out + 4, total);
+    put_be32(out + 8, off_struct);
+    put_be32(out + 12, off_strings);
+    put_be32(out + 16, off_rsv);
+    put_be32(out + 20, 17);
+    put_be32(out + 24, 16);
+    put_be32(out + 28, 0);
+    put_be32(out + 32, g_strings_len);
+    put_be32(out + 36, g_struct_len);
+    memcpy(out + off_struct, g_struct, g_struct_len);
+    memcpy(out + off_strings, g_strings, g_strings_len);
+    return total;
+}
+
+static uint32_t finish_generated_fdt(uint8_t *out, uint32_t capacity) {
+    emit_u32(FDT_END);
+    uint32_t off_rsv = 40;
+    uint32_t off_struct = 56;
+    uint32_t off_strings = off_struct + g_struct_len;
+    uint32_t total = off_strings + g_strings_len;
+    if (total > capacity)
+        return 0;
+    memset(out, 0, total);
+    put_be32(out + 0, FDT_MAGIC);
+    put_be32(out + 4, total);
+    put_be32(out + 8, off_struct);
+    put_be32(out + 12, off_strings);
+    put_be32(out + 16, off_rsv);
+    put_be32(out + 20, 17);
+    put_be32(out + 24, 16);
+    put_be32(out + 28, 0);
+    put_be32(out + 32, g_strings_len);
+    put_be32(out + 36, g_struct_len);
+    memcpy(out + off_struct, g_struct, g_struct_len);
+    memcpy(out + off_strings, g_strings, g_strings_len);
+    return total;
+}
+
+static uint32_t build_fdt_ok_status(uint8_t *out, uint32_t capacity) {
+    memset(g_struct, 0, sizeof(g_struct));
+    memset(g_strings, 0, sizeof(g_strings));
+    g_struct_len = 0;
+    g_strings_len = 1;
+    emit_node("");
+    emit_prop_u32("#address-cells", 2);
+    emit_prop_u32("#size-cells", 2);
+    emit_node("cpus");
+    emit_prop_u32("#address-cells", 1);
+    emit_prop_u32("#size-cells", 0);
+    for (uint32_t cpu = 0; cpu < 3; cpu++) {
+        char name[16];
+        snprintf(name, sizeof(name), "cpu@%u", cpu);
+        emit_node(name);
+        emit_prop_u32("reg", cpu);
+        if (cpu == 1)
+            emit_prop("status", "ok", 3);
+        else
+            emit_prop("status", "okay", 5);
+        emit_prop_u32("capacity-dmips-mhz", cpu == 0 ? 1024u : (cpu == 1 ? 512u : 768u));
+        emit_end_node();
+    }
+    emit_end_node();
+    emit_end_node();
+    return finish_generated_fdt(out, capacity);
+}
+
+static uint32_t build_fdt_without_status_string(uint8_t *out, uint32_t capacity) {
+    memset(g_struct, 0, sizeof(g_struct));
+    memset(g_strings, 0, sizeof(g_strings));
+    g_struct_len = 0;
+    g_strings_len = 1;
+    emit_node("");
+    emit_prop_u32("#address-cells", 2);
+    emit_prop_u32("#size-cells", 2);
+    emit_node("cpus");
+    emit_prop_u32("#address-cells", 1);
+    emit_prop_u32("#size-cells", 0);
+    for (uint32_t cpu = 0; cpu < 2; cpu++) {
+        char name[16];
+        snprintf(name, sizeof(name), "cpu@%u", cpu);
+        emit_node(name);
+        emit_prop_u32("reg", cpu);
+        emit_prop_u32("capacity-dmips-mhz", cpu == 0 ? 1024u : 512u);
+        emit_end_node();
+    }
+    emit_end_node();
+    emit_end_node();
+    return finish_generated_fdt(out, capacity);
+}
+
 int main(void) {
     static uint8_t blob[4096];
     uint32_t total = build_fdt(blob, sizeof(blob));
@@ -206,7 +408,116 @@ int main(void) {
     CHECK(sidecar_fdt_summarize(blob, sizeof(blob), &summary) == 0);
     CHECK(summary.cpu_count == 3);
     CHECK(sidecar_fdt_pick_side_core(blob, sizeof(blob), &chosen) == 0);
-    CHECK(chosen.reg == 1);
+    CHECK(chosen.reg == 2);
+
+    static uint8_t blob2[4096];
+    uint32_t total2 = build_fdt_v2(blob2, sizeof(blob2));
+    CHECK(total2 > 0);
+    struct sidecar_fdt_summary summary2;
+    CHECK(sidecar_fdt_summarize(blob2, sizeof(blob2), &summary2) == 0);
+    CHECK(summary2.cpu_count == 3);
+    CHECK(summary2.has_memory && summary2.memory_base == 0x80000000ull);
+    CHECK(summary2.memory_size == 0x40000000ull);
+    CHECK(summary2.ram_bank_count == 2);
+    CHECK(summary2.ram_banks[1].base == 0xa0000000ull);
+    CHECK(summary2.ram_banks[1].size == 0x20000000ull);
+    struct sidecar_fdt_ram_bank banks[4];
+    uint32_t bank_count = 0;
+    CHECK(sidecar_fdt_memory_banks(blob2, sizeof(blob2), banks, 4, &bank_count) == 0);
+    CHECK(bank_count == 2);
+    CHECK(banks[0].base == 0x80000000ull && banks[0].size == 0x40000000ull);
+    CHECK(banks[1].base == 0xa0000000ull && banks[1].size == 0x20000000ull);
+    CHECK(summary2.has_gic && summary2.gicd_base == 0x10000000ull);
+    CHECK(summary2.gicr_base == 0x10040000ull);
+    CHECK(summary2.psci_found && summary2.psci_use_hvc == 1);
+    CHECK(summary2.psci_cpu_on == 0xc4000003u);
+    uint64_t initrd_start = 0, initrd_end = 0;
+    CHECK(sidecar_fdt_find_initrd(blob2, sizeof(blob2), &initrd_start, &initrd_end) == 0);
+    CHECK(initrd_start == 0x88000000ull && initrd_end == 0x88800000ull);
+
+    struct sidecar_fdt_cpu chosen2;
+    CHECK(sidecar_fdt_pick_side_core(blob2, sizeof(blob2), &chosen2) == 0);
+    CHECK(chosen2.reg == 1);
+    CHECK(chosen2.has_status == 0);
+    uint32_t before2 = 0;
+    CHECK(sidecar_fdt_validate(blob2, sizeof(blob2), &before2) == 0);
+    uint32_t strings_before2 = sidecar_read_be32(blob2 + 32);
+    CHECK(sidecar_fdt_mark_status_fail(blob2, sizeof(blob2), &chosen2) == 0);
+    uint32_t after2 = 0;
+    CHECK(sidecar_fdt_validate(blob2, sizeof(blob2), &after2) == 0);
+    CHECK(after2 == ((before2 + 20u + 3u) & ~3u));
+    CHECK(sidecar_read_be32(blob2 + 32) == strings_before2);
+    CHECK(sidecar_fdt_summarize(blob2, sizeof(blob2), &summary2) == 0);
+    CHECK(summary2.cpu_count == 3);
+    int found_fail = 0;
+    for (int i = 0; i < summary2.cpu_count; i++) {
+        if (summary2.cpus[i].reg == 1) {
+            CHECK(summary2.cpus[i].has_status == 1);
+            CHECK(memcmp(blob2 + summary2.cpus[i].status_offset, "fail", 5) == 0);
+            found_fail = 1;
+        }
+    }
+    CHECK(found_fail);
+    CHECK(sidecar_fdt_pick_side_core(blob2, sizeof(blob2), &chosen2) == 0);
+    CHECK(chosen2.reg == 2);
+    struct sidecar_psci_info psci2;
+    CHECK(sidecar_fdt_parse_psci(blob2, sizeof(blob2), &psci2) == 0);
+    CHECK(psci2.use_hvc == 1 && psci2.cpu_on_id == 0xc4000003u);
+    uint64_t gicd2 = 0, gicr2 = 0;
+    CHECK(sidecar_fdt_find_gic(blob2, sizeof(blob2), &gicd2, NULL, &gicr2, NULL) == 0);
+    CHECK(gicd2 == 0x10000000ull && gicr2 == 0x10040000ull);
+
+    static uint8_t blob3[4096];
+    uint32_t total3 = build_fdt_ok_status(blob3, sizeof(blob3));
+    CHECK(total3 > 0);
+    struct sidecar_fdt_summary summary3;
+    struct sidecar_fdt_cpu chosen3;
+    CHECK(sidecar_fdt_pick_side_core(blob3, sizeof(blob3), &chosen3) == 0);
+    CHECK(chosen3.reg == 1 && chosen3.has_status == 1 && chosen3.status_length == 3);
+    uint32_t strings_before3 = sidecar_read_be32(blob3 + 32);
+    CHECK(sidecar_fdt_mark_status_fail(blob3, sizeof(blob3), &chosen3) == 0);
+    uint32_t after3 = 0;
+    CHECK(sidecar_fdt_validate(blob3, sizeof(blob3), &after3) == 0);
+    CHECK(after3 == total3 + 4u);
+    CHECK(sidecar_read_be32(blob3 + 32) == strings_before3);
+    CHECK(sidecar_fdt_summarize(blob3, sizeof(blob3), &summary3) == 0);
+    int found_short = 0;
+    for (int i = 0; i < summary3.cpu_count; i++) {
+        if (summary3.cpus[i].reg == 1) {
+            CHECK(summary3.cpus[i].has_status == 1);
+            CHECK(summary3.cpus[i].status_length == 5);
+            CHECK(memcmp(blob3 + summary3.cpus[i].status_offset, "fail", 5) == 0);
+            found_short = 1;
+        }
+    }
+    CHECK(found_short);
+    CHECK(sidecar_fdt_pick_side_core(blob3, sizeof(blob3), &chosen3) == 0);
+    CHECK(chosen3.reg == 2);
+
+    static uint8_t blob4[4096];
+    uint32_t total4 = build_fdt_without_status_string(blob4, sizeof(blob4));
+    CHECK(total4 > 0);
+    struct sidecar_fdt_cpu chosen4;
+    CHECK(sidecar_fdt_pick_side_core(blob4, sizeof(blob4), &chosen4) == 0);
+    CHECK(chosen4.reg == 1 && chosen4.has_status == 0);
+    uint32_t strings_before4 = sidecar_read_be32(blob4 + 32);
+    CHECK(sidecar_fdt_mark_status_fail(blob4, sizeof(blob4), &chosen4) == 0);
+    uint32_t after4 = 0;
+    CHECK(sidecar_fdt_validate(blob4, sizeof(blob4), &after4) == 0);
+    CHECK(after4 % 4u == 0u);
+    CHECK(after4 == ((total4 + 27u + 3u) & ~3u));
+    CHECK(sidecar_read_be32(blob4 + 32) == strings_before4 + 7u);
+    struct sidecar_fdt_summary summary4;
+    CHECK(sidecar_fdt_summarize(blob4, sizeof(blob4), &summary4) == 0);
+    int found_insert = 0;
+    for (int i = 0; i < summary4.cpu_count; i++) {
+        if (summary4.cpus[i].reg == 1) {
+            CHECK(summary4.cpus[i].has_status == 1);
+            CHECK(memcmp(blob4 + summary4.cpus[i].status_offset, "fail", 5) == 0);
+            found_insert = 1;
+        }
+    }
+    CHECK(found_insert);
 
     printf("test_fdt: ok\n");
     return 0;

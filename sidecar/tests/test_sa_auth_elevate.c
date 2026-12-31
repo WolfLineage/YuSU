@@ -14,6 +14,8 @@
         }                                                                                          \
     } while (0)
 
+#define FULL_CAPS ((1ull << 41) - 1ull)
+
 static const uint8_t AUTH_KEY[32] = {
     0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
     0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
@@ -102,6 +104,81 @@ static int test_hash_vectors(void) {
     return 0;
 }
 
+static uint64_t linear_kva_custom(uint64_t pa, uint64_t page_offset, uint64_t memstart_bits) {
+    return page_offset + (pa - memstart_bits);
+}
+
+static int test_39bit_init_cred_translation(const struct sidecar_kernel_profile *profile,
+                                            const struct sidecar_kaslr_anchors *base_anchors) {
+    mock_phys_reset();
+    const uint64_t page_offset = 0xffffffc000000000ull;
+    const uint64_t memstart_bits = 0xffffffff80000000ull; /* -0x80000000 as signed s64 */
+    const uint64_t runtime_text = 0xffffffd000000000ull;
+    const uint64_t kernel_phys = 0x90000000ull;
+    uint64_t init_task = 0x80000000ull;
+    uint64_t target_task = 0x80001000ull;
+    uint64_t cred_pa = 0x80002000ull;
+    uint64_t security_pa = 0x80003000ull;
+    uint64_t init_cred_pa = 0x80004000ull;
+    uint64_t init_security_pa = 0x80005000ull;
+    sidecar_phys_write32(init_task + 16, 0);
+    sidecar_phys_write32(init_task + 20, 0);
+    sidecar_phys_write64(init_task + 48,
+                         linear_kva_custom(init_cred_pa, page_offset, memstart_bits));
+    sidecar_phys_write64(init_task + 56,
+                         linear_kva_custom(init_cred_pa, page_offset, memstart_bits));
+    sidecar_phys_write64(target_task + 48, linear_kva_custom(cred_pa, page_offset, memstart_bits));
+    sidecar_phys_write64(target_task + 56, linear_kva_custom(cred_pa, page_offset, memstart_bits));
+    sidecar_phys_write32(target_task + 16, 4321);
+    sidecar_phys_write32(target_task + 20, 4321);
+    sidecar_phys_write(target_task + 24, "yusu_sidecar", 13);
+    sidecar_phys_write64(target_task + 64, (1ull << SIDECAR_TIF_SECCOMP_BIT) | 1ull);
+    sidecar_phys_write32(init_cred_pa + 0, 1);
+    for (uint32_t i = 0; i < 5; i++)
+        sidecar_phys_write64(init_cred_pa + 40 + i * 8, FULL_CAPS);
+    sidecar_phys_write64(init_cred_pa + 80,
+                         linear_kva_custom(init_security_pa, page_offset, memstart_bits));
+    sidecar_phys_write32(init_security_pa + 8, 0x1a);
+    sidecar_phys_write32(cred_pa + 0, 1);
+    for (uint32_t i = 0; i < 8; i++)
+        sidecar_phys_write32(cred_pa + 4 + i * 4, 3000 + i);
+    for (uint32_t i = 0; i < 5; i++)
+        sidecar_phys_write64(cred_pa + 40 + i * 8, 0);
+    sidecar_phys_write64(cred_pa + 80, linear_kva_custom(security_pa, page_offset, memstart_bits));
+    sidecar_phys_write32(security_pa + 8, 5);
+
+    struct sidecar_kaslr_anchors anchors = *base_anchors;
+    anchors.page_offset = page_offset;
+    anchors.va_bits = 39ull;
+    anchors.checksum = sidecar_checksum_skip(&anchors, sizeof(anchors), 88, 4);
+    struct sidecar_manifest manifest;
+    memset(&manifest, 0, sizeof(manifest));
+    manifest.profile = *profile;
+    manifest.anchors = anchors;
+    manifest.authorized_uid = 2000;
+    struct sidecar_boot_trace trace;
+    sidecar_trace_init(&trace);
+    struct sidecar_sa_context ctx;
+    sidecar_sa_init_context(&ctx, &manifest, runtime_text, memstart_bits, page_offset,
+                            kernel_phys, init_task, &trace);
+    ctx.profile_ready = 1;
+    uint64_t translated = 0;
+    uint64_t init_cred_va = linear_kva_custom(init_cred_pa, page_offset, memstart_bits);
+    uint64_t cred_va = linear_kva_custom(cred_pa, page_offset, memstart_bits);
+    CHECK(sidecar_kva_to_phys_any(&ctx, init_cred_va, &translated) == SIDECAR_OK);
+    CHECK(translated == init_cred_pa);
+    CHECK(sidecar_kva_to_phys(&ctx, cred_va, &translated) == SIDECAR_OK);
+    CHECK(translated == cred_pa);
+    CHECK(sidecar_cred_elevate(&ctx, target_task) == SIDECAR_OK);
+    for (uint32_t i = 0; i < 8; i++)
+        CHECK(sidecar_phys_read32(cred_pa + 4 + i * 4) == 0);
+    for (uint32_t i = 0; i < 5; i++)
+        CHECK(sidecar_phys_read64(cred_pa + 40 + i * 8) == FULL_CAPS);
+    CHECK(sidecar_phys_read32(security_pa + 8) == 0x1a);
+    CHECK((sidecar_phys_read64(target_task + 64) & (1ull << SIDECAR_TIF_SECCOMP_BIT)) == 0);
+    return 0;
+}
+
 int main(void) {
     if (test_hash_vectors() != 0)
         return 1;
@@ -159,6 +236,7 @@ int main(void) {
     anchors.memstart_addr_addr = anchors.text_addr + 0x2008ull;
     anchors.image_size = 0x200000ull;
     anchors.page_offset = 0xffff000000000000ull;
+    anchors.va_bits = 48ull;
     anchors.checksum = sidecar_checksum_skip(&anchors, sizeof(anchors), 88, 4);
 
     struct sidecar_manifest manifest;
@@ -189,9 +267,12 @@ int main(void) {
     sidecar_phys_write32(target_task + 20, 1234);
     sidecar_phys_write(target_task + 24, "yusu_sidecar", 13);
     sidecar_phys_write64(target_task + 48, linear_kva(cred_pa));
+    sidecar_phys_write64(target_task + 56, linear_kva(cred_pa));
     sidecar_phys_write64(target_task + 64, (1ull << SIDECAR_TIF_SECCOMP_BIT) | 1ull);
 
     sidecar_phys_write32(init_cred_pa + 0, 1);
+    for (uint32_t i = 0; i < 5; i++)
+        sidecar_phys_write64(init_cred_pa + 40 + i * 8, FULL_CAPS);
     sidecar_phys_write64(init_cred_pa + 80, linear_kva(init_security_pa));
     sidecar_phys_write32(init_security_pa + 8, 0x1a);
 
@@ -211,6 +292,11 @@ int main(void) {
     ctx.profile_ready = 1;
 
     struct sidecar_sa_mailbox mailbox;
+    reset_mailbox(&mailbox);
+    mailbox.req.opcode = SIDECAR_OP_GET_CHALLENGE;
+    mailbox.req.pid = 1234;
+    mailbox.req.uid = 2001;
+    CHECK(sidecar_sa_handle_mailbox(&ctx, &mailbox, 1234, 2001, target_task) == SIDECAR_ERR_UID);
     reset_mailbox(&mailbox);
     mailbox.req.opcode = SIDECAR_OP_GET_CHALLENGE;
     mailbox.req.pid = 1234;
@@ -256,6 +342,21 @@ int main(void) {
     mailbox.req.opcode = SIDECAR_OP_GET_CHALLENGE;
     CHECK(sidecar_sa_handle_mailbox(&ctx, &mailbox, 1234, 0, target_task) == SIDECAR_OK);
     nonce = mailbox.resp.nonce;
+    reset_mailbox(&mailbox);
+    mailbox.req.opcode = SIDECAR_OP_ELEVATE_TASK;
+    mailbox.req.pid = 1234;
+    mailbox.req.uid = 0;
+    mailbox.req.nonce = nonce;
+    mailbox.req.arg0 = 5678;
+    sign_request(&mailbox.req, AUTH_KEY);
+    CHECK(sidecar_sa_handle_mailbox(&ctx, &mailbox, 1234, 0, target_task) == SIDECAR_ERR_UID);
+    /* The failed wrong-pid request consumed the nonce, request a new one. */
+    reset_mailbox(&mailbox);
+    mailbox.req.opcode = SIDECAR_OP_GET_CHALLENGE;
+    mailbox.req.pid = 1234;
+    mailbox.req.uid = 0;
+    CHECK(sidecar_sa_handle_mailbox(&ctx, &mailbox, 1234, 0, target_task) == SIDECAR_OK);
+    nonce = mailbox.resp.nonce;
     sidecar_phys_write32(cred_pa + 0, 2);
     reset_mailbox(&mailbox);
     mailbox.req.opcode = SIDECAR_OP_ELEVATE_TASK;
@@ -283,12 +384,34 @@ int main(void) {
     for (uint32_t i = 0; i < 8; i++)
         CHECK(sidecar_phys_read32(cred_pa + 4 + i * 4) == 0);
     for (uint32_t i = 0; i < 5; i++)
-        CHECK(sidecar_phys_read64(cred_pa + 40 + i * 8) == ~0ull);
+        CHECK(sidecar_phys_read64(cred_pa + 40 + i * 8) == FULL_CAPS);
     CHECK(sidecar_phys_read32(security_pa + 8) == 0x1a);
     CHECK((sidecar_phys_read64(target_task + 64) & (1ull << SIDECAR_TIF_SECCOMP_BIT)) == 0);
     CHECK((sidecar_phys_read64(target_task + 64) & 1ull) == 1ull);
     CHECK(trace.failed_stage == 0);
     CHECK(trace.head >= 1);
+
+    /* Profile flag SKIP_SECCOMP preserves TIF_SECCOMP. */
+    sidecar_phys_write64(target_task + 64, (1ull << SIDECAR_TIF_SECCOMP_BIT) | 1ull);
+    ctx.profile.flags |= SIDECAR_PROFILE_FLAG_SKIP_SECCOMP;
+    reset_mailbox(&mailbox);
+    mailbox.req.opcode = SIDECAR_OP_GET_CHALLENGE;
+    mailbox.req.pid = 1234;
+    mailbox.req.uid = 0;
+    CHECK(sidecar_sa_handle_mailbox(&ctx, &mailbox, 1234, 0, target_task) == SIDECAR_OK);
+    nonce = mailbox.resp.nonce;
+    reset_mailbox(&mailbox);
+    mailbox.req.opcode = SIDECAR_OP_ELEVATE_TASK;
+    mailbox.req.pid = 1234;
+    mailbox.req.uid = 0;
+    mailbox.req.nonce = nonce;
+    mailbox.req.arg0 = 1234;
+    sign_request(&mailbox.req, AUTH_KEY);
+    CHECK(sidecar_sa_handle_mailbox(&ctx, &mailbox, 1234, 0, target_task) == SIDECAR_OK);
+    CHECK((sidecar_phys_read64(target_task + 64) & (1ull << SIDECAR_TIF_SECCOMP_BIT)) != 0);
+    ctx.profile.flags &= ~SIDECAR_PROFILE_FLAG_SKIP_SECCOMP;
+
+    CHECK(test_39bit_init_cred_translation(&profile, &anchors) == 0);
 
     printf("test_sa_auth_elevate: ok\n");
     return 0;

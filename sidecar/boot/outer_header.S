@@ -37,6 +37,10 @@ outer_entry:
     str xzr, [x1], #8
     b 1b
 2:
+    msr spsel, #1
+    adrp x9, __boot_stack_top
+    add x9, x9, :lo12:__boot_stack_top
+    mov sp, x9
     mov x19, x0
     mov x20, x1
     mov x21, x2

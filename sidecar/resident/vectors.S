@@ -101,6 +101,90 @@ sidecar_fault_recover_pc:
 
     .section .text.guard, "ax"
     .balign 16
+    .global sidecar_guarded_read64
+    .type sidecar_guarded_read64, %function
+sidecar_guarded_read64:
+    adrp x2, sidecar_fault_recover_pc
+    add x2, x2, :lo12:sidecar_fault_recover_pc
+    adr x3, 1f
+    str x3, [x2]
+    movz x4, #0x4000, lsl #32
+    add x0, x0, x4
+    ldr x4, [x0]
+    str x4, [x1]
+    str xzr, [x2]
+    mov x0, #0
+    ret
+1:
+    str xzr, [x2]
+    mov x0, #-1
+    ret
+    .size sidecar_guarded_read64, . - sidecar_guarded_read64
+
+    .balign 16
+    .global sidecar_guarded_read32
+    .type sidecar_guarded_read32, %function
+sidecar_guarded_read32:
+    adrp x2, sidecar_fault_recover_pc
+    add x2, x2, :lo12:sidecar_fault_recover_pc
+    adr x3, 1f
+    str x3, [x2]
+    movz x4, #0x4000, lsl #32
+    add x0, x0, x4
+    ldr w4, [x0]
+    str w4, [x1]
+    str xzr, [x2]
+    mov x0, #0
+    ret
+1:
+    str xzr, [x2]
+    mov x0, #-1
+    ret
+    .size sidecar_guarded_read32, . - sidecar_guarded_read32
+
+    .balign 16
+    .global sidecar_guarded_read8
+    .type sidecar_guarded_read8, %function
+sidecar_guarded_read8:
+    adrp x2, sidecar_fault_recover_pc
+    add x2, x2, :lo12:sidecar_fault_recover_pc
+    adr x3, 1f
+    str x3, [x2]
+    movz x4, #0x4000, lsl #32
+    add x0, x0, x4
+    ldrb w4, [x0]
+    strb w4, [x1]
+    str xzr, [x2]
+    mov x0, #0
+    ret
+1:
+    str xzr, [x2]
+    mov x0, #-1
+    ret
+    .size sidecar_guarded_read8, . - sidecar_guarded_read8
+
+    .balign 16
+    .global sidecar_guarded_write8
+    .type sidecar_guarded_write8, %function
+sidecar_guarded_write8:
+    adrp x2, sidecar_fault_recover_pc
+    add x2, x2, :lo12:sidecar_fault_recover_pc
+    adr x3, 1f
+    str x3, [x2]
+    movz x4, #0x4000, lsl #32
+    add x0, x0, x4
+    strb w1, [x0]
+    dsb ishst
+    str xzr, [x2]
+    mov x0, #0
+    ret
+1:
+    str xzr, [x2]
+    mov x0, #-1
+    ret
+    .size sidecar_guarded_write8, . - sidecar_guarded_write8
+
+    .balign 16
     .global sidecar_guarded_write64
     .type sidecar_guarded_write64, %function
 sidecar_guarded_write64:

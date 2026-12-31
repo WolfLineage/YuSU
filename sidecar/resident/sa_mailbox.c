@@ -4,6 +4,7 @@
 
 #define SA_CLIENT_COMM_PREFIX "yusu_sidecar"
 #define SA_CLIENT_COMM_LEN 12u
+#define SA_TASK_SCAN_LIMIT 16384u
 
 static void write_le32(uint8_t *out, uint32_t value) {
     out[0] = (uint8_t)value;
@@ -15,6 +16,14 @@ static void write_le32(uint8_t *out, uint32_t value) {
 static void write_le64(uint8_t *out, uint64_t value) {
     for (int i = 0; i < 8; i++)
         out[i] = (uint8_t)(value >> (i * 8));
+}
+
+static inline void sa_dmb_ishst(void) {
+#if defined(__aarch64__) && !defined(SIDECAR_HOST_TEST)
+    __asm__ volatile("dmb ishst" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
 }
 
 static void sa_hmac_input(uint8_t out[SIDECAR_HMAC_INPUT_SIZE], uint64_t nonce, uint32_t opcode,
@@ -33,8 +42,8 @@ static int sa_respond(struct sidecar_sa_mailbox *mailbox, int32_t status, uint64
     mailbox->resp.data_len = data_len;
     mailbox->resp.flags = 0;
     mailbox->resp.reserved = 0;
-    mailbox->state = SIDECAR_SA_STATE_RESPONSE;
-    sidecar_dcache_clean(mailbox, sizeof(*mailbox));
+    sa_dmb_ishst();
+    __atomic_store_n(&mailbox->state, SIDECAR_SA_STATE_RESPONSE, __ATOMIC_RELEASE);
     return status;
 }
 
@@ -60,8 +69,7 @@ void sidecar_sa_init_context(struct sidecar_sa_context *ctx,
 
 static int task_next_phys(const struct sidecar_sa_context *ctx, uint64_t task_phys,
                           uint64_t *next_phys) {
-    uint64_t next_va =
-        sidecar_phys_read64(task_phys + ctx->profile.task_tasks);
+    uint64_t next_va = sidecar_phys_read64(task_phys + ctx->profile.task_tasks);
     if (next_va == 0)
         return -1;
     uint64_t next_pa = 0;
@@ -78,7 +86,7 @@ int sidecar_sa_find_task_by_pid(const struct sidecar_sa_context *ctx, uint32_t p
     if (!ctx || !task_phys_out || !ctx->profile_ready)
         return SIDECAR_ERR_NO_PROFILE;
     uint64_t task = ctx->init_task_phys;
-    for (int i = 0; i < 512; i++) {
+    for (uint32_t i = 0; i < SA_TASK_SCAN_LIMIT; i++) {
         uint32_t task_pid = sidecar_phys_read32(task + ctx->profile.task_pid);
         if (task_pid == pid) {
             *task_phys_out = task;
@@ -109,6 +117,8 @@ int sidecar_sa_handle_mailbox(struct sidecar_sa_context *ctx,
         return sa_respond(mailbox, SIDECAR_ERR_INVALID, 0, 0);
 
     if (req->opcode == SIDECAR_OP_GET_CHALLENGE) {
+        if (peer_uid != 0 && peer_uid != ctx->authorized_uid)
+            return sa_respond(mailbox, SIDECAR_ERR_UID, 0, 0);
         if (ctx->issued_nonce == ~0ull)
             return sa_respond(mailbox, SIDECAR_ERR_INVALID, 0, 0);
         ctx->issued_nonce++;
@@ -157,11 +167,14 @@ int sidecar_sa_handle_mailbox(struct sidecar_sa_context *ctx,
     }
     case SIDECAR_OP_ELEVATE_TASK: {
         uint32_t target_pid = (uint32_t)req->arg0;
+        if (target_pid != peer_pid)
+            return sa_respond(mailbox, SIDECAR_ERR_UID, 0, 0);
         uint64_t target_task = 0;
         int rc = sidecar_sa_find_task_by_pid(ctx, target_pid, &target_task);
         if (rc != SIDECAR_OK)
             return sa_respond(mailbox, rc, 0, 0);
-        (void)peer_task_phys;
+        if (peer_task_phys != 0 && target_task != peer_task_phys)
+            return sa_respond(mailbox, SIDECAR_ERR_UID, 0, 0);
         rc = sidecar_cred_elevate(ctx, target_task);
         if (rc == SIDECAR_OK && ctx->trace)
             sidecar_trace_log(ctx->trace, SIDECAR_STAGE_INNER_ELEVATED, SIDECAR_OK, target_pid,
@@ -176,9 +189,12 @@ int sidecar_sa_handle_mailbox(struct sidecar_sa_context *ctx,
 int sidecar_sa_poll(struct sidecar_sa_context *ctx) {
     if (!ctx || !ctx->profile_ready)
         return 0;
+    if (ctx->anchors.va_bits != 39ull && ctx->anchors.va_bits != 48ull)
+        return 0;
+    uint32_t va_bits = (uint32_t)ctx->anchors.va_bits;
     struct sidecar_sa_mailbox mailbox;
     uint64_t task = ctx->init_task_phys;
-    for (int iteration = 0; iteration < 512; iteration++) {
+    for (uint32_t iteration = 0; iteration < SA_TASK_SCAN_LIMIT; iteration++) {
         uint64_t mm_va = sidecar_phys_read64(task + ctx->profile.task_mm);
         if (mm_va != 0) {
             char comm[16];
@@ -187,28 +203,37 @@ int sidecar_sa_poll(struct sidecar_sa_context *ctx) {
                 uint64_t cred_va = sidecar_phys_read64(task + ctx->profile.task_cred);
                 uint64_t cred_pa = 0;
                 uint64_t mm_pa = 0;
-                if (sidecar_kva_to_phys(ctx, cred_va, &cred_pa) == SIDECAR_OK &&
-                    sidecar_kva_to_phys(ctx, mm_va, &mm_pa) == SIDECAR_OK) {
+                if (sidecar_kva_to_phys_any(ctx, cred_va, &cred_pa) == SIDECAR_OK &&
+                    sidecar_kva_to_phys_any(ctx, mm_va, &mm_pa) == SIDECAR_OK) {
                     uint32_t uid = sidecar_phys_read32(cred_pa + ctx->profile.cred_uid);
                     uint32_t pid = sidecar_phys_read32(task + ctx->profile.task_pid);
                     uint64_t pgd_va = sidecar_phys_read64(mm_pa + ctx->profile.mm_pgd);
                     uint64_t pgd_pa = 0;
                     if (sidecar_kva_to_phys_any(ctx, pgd_va, &pgd_pa) == SIDECAR_OK) {
                         uint64_t mailbox_pa = 0;
-                        int translated =
-                            sidecar_arm64_pt_translate(pgd_pa, SIDECAR_SA_MAILBOX_VA, 48,
-                                                       &mailbox_pa);
-                        if (translated != 0)
-                            translated = sidecar_arm64_pt_translate(pgd_pa,
-                                                                    SIDECAR_SA_MAILBOX_VA, 39,
-                                                                    &mailbox_pa);
-                        if (translated == 0) {
-                            sidecar_phys_read(mailbox_pa, &mailbox, sizeof(mailbox));
+                        if (sidecar_arm64_pt_translate(pgd_pa, SIDECAR_SA_MAILBOX_VA, va_bits,
+                                                       &mailbox_pa) == 0 &&
+                            sidecar_phys_read(mailbox_pa, &mailbox, sizeof(mailbox)) == 0) {
                             if (mailbox.magic == SIDECAR_SA_MAILBOX_MAGIC &&
                                 mailbox.version == SIDECAR_SA_MAILBOX_VERSION &&
                                 mailbox.state == SIDECAR_SA_STATE_REQUEST) {
                                 sidecar_sa_handle_mailbox(ctx, &mailbox, pid, uid, task);
-                                sidecar_phys_write(mailbox_pa, &mailbox, sizeof(mailbox));
+                                if (mailbox.state == SIDECAR_SA_STATE_RESPONSE) {
+                                    size_t resp_offset = offsetof(struct sidecar_sa_mailbox, resp);
+                                    uint32_t payload_len =
+                                        (uint32_t)(sizeof(mailbox.resp) + sizeof(mailbox.data));
+                                    if (sidecar_phys_write(
+                                            mailbox_pa + resp_offset,
+                                            ((const uint8_t *)&mailbox) + resp_offset,
+                                            payload_len) != 0)
+                                        return 0;
+                                    sa_dmb_ishst();
+                                    sidecar_phys_write32(
+                                        mailbox_pa + offsetof(struct sidecar_sa_mailbox, state),
+                                        SIDECAR_SA_STATE_RESPONSE);
+                                } else {
+                                    sidecar_phys_write(mailbox_pa, &mailbox, sizeof(mailbox));
+                                }
                                 return 1;
                             }
                         }

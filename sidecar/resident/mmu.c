@@ -41,8 +41,8 @@ static uint64_t table_desc(uint64_t *table) {
 }
 
 int sidecar_mmu_init(uint64_t page_tables_pa, uint64_t reserved_base, uint64_t inner_code_size,
-                     uint64_t ram_base, uint64_t ram_size, uint64_t gicd, uint64_t gicd_size,
-                     uint64_t gicr, uint64_t gicr_size) {
+                     const struct sidecar_mem_bank *banks, uint32_t bank_count,
+                     uint64_t gicd, uint64_t gicd_size, uint64_t gicr, uint64_t gicr_size) {
     g_table_next = page_tables_pa;
     g_table_end = page_tables_pa + SIDECAR_PAGETABLES_SIZE;
     uint64_t *l0 = alloc_table();
@@ -58,19 +58,32 @@ int sidecar_mmu_init(uint64_t page_tables_pa, uint64_t reserved_base, uint64_t i
     uint64_t *linear_l2_cache[512];
     for (uint32_t i = 0; i < 512; i++)
         linear_l2_cache[i] = NULL;
-    uint64_t ram_start = ram_base & ~(BLOCK_SIZE_2M - 1ull);
-    uint64_t ram_end = (ram_base + ram_size + BLOCK_SIZE_2M - 1ull) & ~(BLOCK_SIZE_2M - 1ull);
-    for (uint64_t pa = ram_start; pa < ram_end; pa += BLOCK_SIZE_2M) {
-        uint64_t va = SIDECAR_LINEAR_BASE + pa;
-        uint64_t l1_index = (va >> 30) & 0x1ffu;
-        if (!linear_l2_cache[l1_index]) {
-            uint64_t *l2 = alloc_table();
-            if (!l2)
-                return -1;
-            linear_l2_cache[l1_index] = l2;
-            linear_l1[l1_index] = table_desc(l2);
+    if (!banks || bank_count == 0)
+        return -1;
+    for (uint32_t bank = 0; bank < bank_count; bank++) {
+        uint64_t base = banks[bank].base;
+        uint64_t size = banks[bank].size;
+        if (size == 0)
+            continue;
+        uint64_t end = base + size;
+        if (end < base)
+            return -1;
+        uint64_t ram_start = base & ~(BLOCK_SIZE_2M - 1ull);
+        uint64_t ram_end = (end + BLOCK_SIZE_2M - 1ull) & ~(BLOCK_SIZE_2M - 1ull);
+        if (ram_end < end)
+            return -1;
+        for (uint64_t pa = ram_start; pa < ram_end; pa += BLOCK_SIZE_2M) {
+            uint64_t va = SIDECAR_LINEAR_BASE + pa;
+            uint64_t l1_index = (va >> 30) & 0x1ffu;
+            if (!linear_l2_cache[l1_index]) {
+                uint64_t *l2 = alloc_table();
+                if (!l2)
+                    return -1;
+                linear_l2_cache[l1_index] = l2;
+                linear_l1[l1_index] = table_desc(l2);
+            }
+            linear_l2_cache[l1_index][(va >> 21) & 0x1ffu] = pa | BLOCK_NORMAL_RW_NX;
         }
-        linear_l2_cache[l1_index][(va >> 21) & 0x1ffu] = pa | BLOCK_NORMAL_RW_NX;
     }
 
     uint64_t *ident_l1 = alloc_table();
@@ -145,7 +158,7 @@ void sidecar_mmu_enable(void) {
         ips = 5ull;
     if (ips < 2ull)
         ips = 2ull;
-    uint64_t tcr = 16ull | (1ull << 8) | (1ull << 10) | (3ull << 12) | (ips << 32);
+    uint64_t tcr = 16ull | (1ull << 8) | (1ull << 10) | (3ull << 12) | (1ull << 23) | (ips << 32);
     __asm__ volatile("msr mair_el1, %0" ::"r"(mair));
     __asm__ volatile("msr tcr_el1, %0" ::"r"(tcr));
     __asm__ volatile("msr ttbr0_el1, %0" ::"r"(g_l0_pa));
@@ -154,6 +167,7 @@ void sidecar_mmu_enable(void) {
     __asm__ volatile("tlbi vmalle1\ndsb ish\nisb" ::: "memory");
     uint64_t sctlr = 0;
     __asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
+    sctlr &= ~((1ull << 1) | (1ull << 25) | (1ull << 24)); /* A, EE, E0E */
     sctlr |= (1ull << 0) | (1ull << 2) | (1ull << 12) | (1ull << 19);
     __asm__ volatile("msr sctlr_el1, %0\nisb" ::"r"(sctlr) : "memory");
 #endif

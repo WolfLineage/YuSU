@@ -13,6 +13,7 @@
 #define SIDECAR_ANCHORS_SIZE 128u
 
 #define SIDECAR_OFFSET_NONE 0xffffu
+#define SIDECAR_PROFILE_FLAG_SKIP_SECCOMP (1u << 0)
 #define SIDECAR_SELINUX_NONE 0u
 #define SIDECAR_SELINUX_TASK 1u
 #define SIDECAR_SELINUX_CRED 2u
@@ -81,7 +82,8 @@ struct sidecar_kaslr_anchors {
     uint64_t swapper_pg_dir_addr;
     uint64_t image_size;
     uint64_t page_offset;
-    uint64_t reserved0[2];
+    uint64_t va_bits;
+    uint64_t reserved0;
 
     uint32_t checksum;
     uint8_t reserved[36];
@@ -101,5 +103,7 @@ SIDECAR_STATIC_ASSERT(__builtin_offsetof(struct sidecar_kernel_profile, checksum
                       "profile checksum offset mismatch");
 SIDECAR_STATIC_ASSERT(__builtin_offsetof(struct sidecar_kaslr_anchors, checksum) == 88u,
                       "anchors checksum offset mismatch");
+SIDECAR_STATIC_ASSERT(__builtin_offsetof(struct sidecar_kaslr_anchors, va_bits) == 72u,
+                      "anchors va_bits offset mismatch");
 
 #endif /* YUSU_SIDECAR_PROFILE_H */

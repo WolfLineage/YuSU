@@ -19,11 +19,18 @@ SECTIONS {
     .data : {
         *(.data*)
     }
+    . = ALIGN(8);
     __bss_start = .;
     .bss : {
         *(.bss*)
         *(COMMON)
     }
+    .bss.stack (NOLOAD) : ALIGN(16) {
+        . += 0x4000;
+        . = ALIGN(16);
+        __boot_stack_top = .;
+    }
+    . = ALIGN(8);
     __bss_end = .;
     /DISCARD/ : {
         *(.comment)
@@ -31,3 +38,4 @@ SECTIONS {
         *(.note*)
     }
 }
+ASSERT(__bss_end <= 0x10000, "outer footprint exceeds 64 KiB");

@@ -27,6 +27,7 @@ int main(void) {
     anchors.memstart_addr_addr = anchors.text_addr + 0x2008ull;
     anchors.image_size = 0x200000ull;
     anchors.page_offset = 0xffff000000000000ull;
+    anchors.va_bits = 48ull;
     anchors.checksum = sidecar_checksum_skip(&anchors, sizeof(anchors), 88, 4);
     CHECK(sidecar_anchors_valid(&anchors));
 
@@ -73,6 +74,49 @@ int main(void) {
 
     sidecar_phys_write32(init_task + 16, 7);
     CHECK(sidecar_resolve_kaslr(&anchors, &profile, 0x80000000ull, 0x20000000ull, &state) ==
+          SIDECAR_ERR_INVALID);
+
+    /* KASLR can yield a negative signed memstart_addr; accept the two's complement value. */
+    sidecar_phys_write32(init_task + 16, 0);
+    sidecar_phys_write64(kernel_phys + 0x2008, 0xffffffff80000000ull);
+    CHECK(sidecar_resolve_kaslr(&anchors, &profile, 0x80000000ull, 0x20000000ull, &state) ==
+          SIDECAR_OK);
+    CHECK(state.runtime_memstart_addr == 0xffffffff80000000ull);
+    CHECK(state.kernel_phys_base == kernel_phys);
+    /* Multi-bank: decoy header in bank0, real kernel in bank1, skip reserved window. */
+    mock_phys_reset();
+    sidecar_phys_write32(0x80000000ull + 56, SIDECAR_ARM64_IMAGE_MAGIC);
+    sidecar_phys_write64(0x80000000ull + 16, 0x400000ull);
+    sidecar_phys_write32(0x80200000ull + 56, SIDECAR_ARM64_IMAGE_MAGIC);
+    sidecar_phys_write64(0x80200000ull + 16, 0x200000ull);
+    uint64_t kernel2 = 0x90000000ull;
+    uint64_t runtime_text2 = 0xffffffc090000000ull;
+    uint64_t kimage_voffset2 = runtime_text2 - kernel2;
+    sidecar_phys_write32(kernel2 + 56, SIDECAR_ARM64_IMAGE_MAGIC);
+    sidecar_phys_write64(kernel2 + 16, 0x200000ull);
+    sidecar_phys_write64(kernel2 + 0x2000, kimage_voffset2);
+    sidecar_phys_write64(kernel2 + 0x2008, 0x80000000ull);
+    uint64_t init_task2 = kernel2 + 0x100000ull;
+    sidecar_phys_write32(init_task2 + 16, 0);
+    sidecar_phys_write32(init_task2 + 20, 0);
+    sidecar_phys_write64(init_task2 + 0, runtime_text2 + 0x200000ull);
+    sidecar_phys_write64(init_task2 + 8, runtime_text2 + 0x200000ull);
+    sidecar_phys_write64(init_task2 + 48, 0xffff000000010000ull);
+    struct sidecar_mem_bank multi_banks[2] = {
+        {0x80000000ull, 0x400000ull},
+        {0x90000000ull, 0x400000ull},
+    };
+    struct sidecar_kaslr_state multi_state;
+    CHECK(sidecar_resolve_kaslr_banks(&anchors, &profile, 0, multi_banks, 2, 0x80200000ull,
+                                      0x200000ull, &multi_state) == SIDECAR_OK);
+    CHECK(multi_state.kernel_phys_base == kernel2);
+    CHECK(multi_state.init_task_phys == init_task2);
+    CHECK(multi_state.runtime_text_va == runtime_text2);
+
+    struct sidecar_kaslr_anchors bad_va = anchors;
+    bad_va.va_bits = 42ull;
+    bad_va.checksum = sidecar_checksum_skip(&bad_va, sizeof(bad_va), 88, 4);
+    CHECK(sidecar_resolve_kaslr(&bad_va, &profile, 0x80000000ull, 0x20000000ull, &state) ==
           SIDECAR_ERR_INVALID);
     printf("test_kaslr_anchors: ok\n");
     return 0;

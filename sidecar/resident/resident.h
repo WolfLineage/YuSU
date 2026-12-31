@@ -42,6 +42,10 @@ int sidecar_phys_write(uint64_t pa, const void *src, uint32_t length);
 int sidecar_guarded_write32(uint64_t pa, uint32_t value);
 int sidecar_guarded_write64(uint64_t pa, uint64_t value);
 uint64_t sidecar_linear_base(void);
+int sidecar_guarded_read64(uint64_t pa, uint64_t *value_out);
+int sidecar_guarded_read32(uint64_t pa, uint32_t *value_out);
+int sidecar_guarded_read8(uint64_t pa, uint8_t *value_out);
+int sidecar_guarded_write8(uint64_t pa, uint8_t value);
 
 /* ARM64 page-table walker (portable, uses physmem). */
 int sidecar_arm64_pt_translate(uint64_t table_pa, uint64_t va, uint32_t va_bits, uint64_t *pa_out);
@@ -53,6 +57,11 @@ void sidecar_hmac_sha256(const uint8_t *key, uint32_t key_length, const uint8_t 
 int sidecar_hmac_equal(const uint8_t *left, const uint8_t *right);
 
 /* KASLR anchors. */
+int sidecar_resolve_kaslr_banks(const struct sidecar_kaslr_anchors *anchors,
+                                const struct sidecar_kernel_profile *profile,
+                                uint64_t hint_kernel_pa, const struct sidecar_mem_bank *banks,
+                                uint32_t bank_count, uint64_t skip_base, uint64_t skip_size,
+                                struct sidecar_kaslr_state *state);
 int sidecar_resolve_kaslr(const struct sidecar_kaslr_anchors *anchors,
                           const struct sidecar_kernel_profile *profile, uint64_t ram_base,
                           uint64_t ram_size, struct sidecar_kaslr_state *state);
@@ -80,8 +89,8 @@ int sidecar_sa_find_task_by_pid(const struct sidecar_sa_context *ctx, uint32_t p
 /* Firmware-only entry points. */
 void sidecar_resident_main(uint64_t runtime_pa) __attribute__((noreturn));
 int sidecar_mmu_init(uint64_t page_tables_pa, uint64_t reserved_base, uint64_t inner_code_size,
-                     uint64_t ram_base, uint64_t ram_size, uint64_t gicd, uint64_t gicd_size,
-                     uint64_t gicr, uint64_t gicr_size);
+                     const struct sidecar_mem_bank *banks, uint32_t bank_count,
+                     uint64_t gicd, uint64_t gicd_size, uint64_t gicr, uint64_t gicr_size);
 void sidecar_mmu_enable(void);
 void sidecar_gic_init(uint64_t gicd, uint64_t gicr, uint64_t gicr_size);
 void sidecar_timer_set_ms(uint32_t milliseconds);

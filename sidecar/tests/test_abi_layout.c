@@ -23,7 +23,9 @@ int main(void) {
     CHECK(sizeof(struct sidecar_sa_request) == 88u);
     CHECK(sizeof(struct sidecar_sa_response) == 32u);
     CHECK(sizeof(struct sidecar_outer_meta) == 32u);
-    CHECK(sizeof(struct sidecar_runtime) == 656u);
+    CHECK(sizeof(struct sidecar_runtime) == 912u);
+    CHECK(offsetof(struct sidecar_runtime, manifest) == 400u);
+    CHECK(offsetof(struct sidecar_kaslr_anchors, va_bits) == 72u);
     CHECK(offsetof(struct sidecar_kernel_profile, checksum) == 96u);
     CHECK(offsetof(struct sidecar_kaslr_anchors, checksum) == 88u);
     CHECK(offsetof(struct sidecar_manifest, profile) == 80u);

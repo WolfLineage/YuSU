@@ -122,8 +122,8 @@ static inline void sidecar_dcache_clean(const void *address, size_t length) {
     uint64_t start = (uint64_t)address & ~63ull;
     uint64_t end = ((uint64_t)address + length + 63ull) & ~63ull;
     for (uint64_t p = start; p < end; p += 64)
-        __asm__ volatile("dc cvac, %0" ::"r"(p) : "memory");
-    __asm__ volatile("dsb ish" ::: "memory");
+        __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
 #else
     (void)address;
     (void)length;
@@ -153,7 +153,7 @@ static inline int sidecar_arm64_image_valid(const void *blob, size_t length, uin
     if (sidecar_read_le32(bytes + 56) != SIDECAR_ARM64_IMAGE_MAGIC)
         return 0;
     uint64_t size = sidecar_read_le64(bytes + 16);
-    if (size == 0 || size > length)
+    if (size == 0 || size < length || size > SIDECAR_INNER_MAX_SIZE)
         return 0;
     if (image_size)
         *image_size = size;

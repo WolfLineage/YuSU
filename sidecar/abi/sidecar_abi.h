@@ -157,12 +157,20 @@ struct sidecar_outer_meta {
 #define SIDECAR_RUNTIME_VERSION 1u
 #define SIDECAR_RUNTIME_FLAG_PROFILE_READY (1u << 0)
 #define SIDECAR_RUNTIME_FLAG_FAILOVER (1u << 1)
+#define SIDECAR_RUNTIME_STAGE_READY 1u
+#define SIDECAR_RUNTIME_STAGE_FAILED 2u
+#define SIDECAR_MAX_RAM_BANKS 16u
 
 /* TIF_SECCOMP bit in thread_info.flags on arm64 GKI 5.10 - 6.18. */
-#define SIDECAR_TIF_SECCOMP_BIT 8u
+#define SIDECAR_TIF_SECCOMP_BIT 11u
 
 /* Linear-map alias used by the resident for physical memory access. */
 #define SIDECAR_LINEAR_BASE 0x400000000000ull
+
+struct sidecar_mem_bank {
+    uint64_t base;
+    uint64_t size;
+};
 
 struct sidecar_runtime {
     uint32_t magic;
@@ -172,12 +180,18 @@ struct sidecar_runtime {
     uint64_t kernel_phys_base;
     uint64_t ram_base;
     uint64_t ram_size;
+    uint64_t dtb_phys;
+    uint32_t dtb_size;
+    uint32_t ram_bank_count;
+    uint64_t initrd_start;
+    uint64_t initrd_end;
     uint64_t kaslr_slide;
     uint64_t runtime_text_va;
     uint64_t runtime_memstart_addr;
     uint64_t init_task_phys;
     uint64_t profile_ready;
-    uint64_t reserved[8];
+    struct sidecar_mem_bank ram_banks[SIDECAR_MAX_RAM_BANKS];
+    uint64_t reserved[4];
     struct sidecar_manifest manifest;
 };
 
@@ -235,8 +249,10 @@ SIDECAR_STATIC_ASSERT(__builtin_offsetof(struct sidecar_manifest, anchors) == 33
                       "manifest anchors offset");
 SIDECAR_STATIC_ASSERT(__builtin_offsetof(struct sidecar_manifest, checksum) == 496u,
                       "manifest checksum offset");
-SIDECAR_STATIC_ASSERT(sizeof(struct sidecar_runtime) == 656u,
+SIDECAR_STATIC_ASSERT(sizeof(struct sidecar_runtime) == 912u,
                       "runtime control size");
+SIDECAR_STATIC_ASSERT(__builtin_offsetof(struct sidecar_runtime, manifest) == 400u,
+                      "runtime manifest offset");
 SIDECAR_STATIC_ASSERT(sizeof(struct sidecar_outer_meta) == 32u, "outer meta size");
 SIDECAR_STATIC_ASSERT(sizeof(struct sidecar_sa_request) == 88u, "sa request size");
 SIDECAR_STATIC_ASSERT(sizeof(struct sidecar_sa_response) == 32u, "sa response size");
