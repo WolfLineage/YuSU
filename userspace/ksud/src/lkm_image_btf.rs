@@ -496,11 +496,14 @@ impl<'a> BtfCandidate<'a> {
                 .context("BTF member name missing")?;
             let member_type =
                 read_u32(self.data, member_offset + 4).context("BTF member type truncated")?;
+            let Some(member_offset_bytes) = self.member_offset(structure, index) else {
+                // Bitfield members (e.g. sched_reset_on_fork) carry no useful
+                // byte offset for the sidecar profile; skip them instead of
+                // failing the whole struct walk.
+                continue;
+            };
             let offset = base_offset
-                .checked_add(
-                    self.member_offset(structure, index)
-                        .with_context(|| format!("BTF member {name:?} is not byte-aligned"))?,
-                )
+                .checked_add(member_offset_bytes)
                 .context("BTF member offset overflow")?;
             if name.is_empty() {
                 let Some(inner_id) = self.strip_modifiers(member_type) else {

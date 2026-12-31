@@ -350,6 +350,47 @@ impl Drop for SaSession {
     }
 }
 
+/// Returns the caller's real uid (0 on platforms without libc).
+pub fn current_uid() -> u32 {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    unsafe {
+        libc::getuid()
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    0
+}
+
+/// Chowns a key file to an authorized uid (no-op where libc is unavailable).
+///
+/// # Safety
+/// `path` must point to a valid NUL-terminated string.
+pub unsafe fn chown_file(path: *const std::ffi::c_char, uid: u32) -> i32 {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    unsafe {
+        libc::chown(path, uid, 0xffff_ffff)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    {
+        let _ = (path, uid);
+        0
+    }
+}
+
+/// Best-effort physical kernel base from /proc/iomem, 2 MiB aligned.
+pub fn default_kernel_base() -> u64 {
+    if let std::result::Result::Ok(text) = std::fs::read_to_string("/proc/iomem") {
+        for line in text.lines() {
+            if line.contains("Kernel code")
+                && let Some(start) = line.split('-').next()
+                && let std::result::Result::Ok(address) = u64::from_str_radix(start.trim(), 16)
+            {
+                return address & !((2 * 1024 * 1024) - 1);
+            }
+        }
+    }
+    0x8000_0000
+}
+
 /// Probes whether the sidecar SA channel is alive (unauthenticated challenge).
 pub fn probe_running() -> bool {
     SaSession::open()

@@ -17,7 +17,7 @@ const FDT_PROP: u32 = 3;
 const FDT_NOP: u32 = 4;
 const FDT_END: u32 = 9;
 const FDT_MAX_DEPTH: usize = 64;
-const FDT_MAX_NODES: usize = 4096;
+const FDT_MAX_NODES: usize = 16384;
 
 pub const SIDECAR_RESERVED_ALIGN: u64 = 2 * 1024 * 1024;
 pub const SIDECAR_RESERVED_MIN: u64 = 4 * 1024 * 1024;
