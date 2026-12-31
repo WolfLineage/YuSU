@@ -78,6 +78,7 @@ struct fdt_parse_node {
     int reg_seen;
     uint32_t reg_offset;
     uint32_t reg_length;
+    uint64_t reg_value;
     int initrd_start_seen;
     int initrd_end_seen;
 };
@@ -227,6 +228,29 @@ static inline void fdt_add_ram_bank(struct sidecar_fdt_summary *summary, uint64_
         summary->ram_banks[summary->ram_bank_count].size = size;
         summary->ram_bank_count++;
     }
+}
+
+/* Parses a CPU node `reg` property into its MPIDR value using the enclosing
+ * node's `#address-cells` (one or two cells). Returns 0 when the property is
+ * a CPU reg and was parsed, -1 otherwise. */
+static inline int sidecar_fdt_handle_reg_prop(const char *prop_name, const uint32_t *data,
+                                              uint32_t len, int depth,
+                                              struct fdt_parse_node *node) {
+    if (!prop_name || !node || sidecar_strcmp(prop_name, "reg") != 0)
+        return -1;
+    if (depth == 3 && node->is_cpu && node->cpu_index >= 0) {
+        uint32_t cells = node->addr_cells;
+        if (cells != 1 && cells != 2)
+            return -1;
+        if (len < cells * 4u)
+            return -1;
+        uint64_t reg = 0;
+        if (fdt_read_cells((const uint8_t *)data, 0, cells, &reg) != 0)
+            return -1;
+        node->reg_value = reg;
+        return 0;
+    }
+    return 0;
 }
 
 /* Walks the FDT structure block and fills a compact summary. */
@@ -380,6 +404,11 @@ static inline int sidecar_fdt_summarize(const void *blob, size_t capacity,
                     node->reg_offset = value_offset;
                     node->reg_length = length;
                 }
+                sidecar_fdt_handle_reg_prop(prop_name, (const uint32_t *)value, length,
+                                             depth, node);
+                if (depth == 3 && node->is_cpu && node->cpu_index >= 0 && node->reg_seen) {
+                    summary->cpus[node->cpu_index].reg = node->reg_value;
+                }
                 if (depth == 2 && node->is_memory) {
                     const struct fdt_parse_node *parent = &stack[1];
                     uint32_t ac = parent->addr_cells;
@@ -420,12 +449,7 @@ static inline int sidecar_fdt_summarize(const void *blob, size_t capacity,
                 }
             } else if (depth == 3 && node->is_cpu && node->cpu_index >= 0) {
                 struct sidecar_fdt_cpu *cpu = &summary->cpus[node->cpu_index];
-                if (sidecar_strcmp(prop_name, "reg") == 0 && length >= 4) {
-                    uint32_t cpus_cells = stack[2].addr_cells;
-                    uint64_t reg = 0;
-                    if (fdt_read_cells(bytes, value_offset, cpus_cells, &reg) == 0)
-                        cpu->reg = reg;
-                } else if (sidecar_strcmp(prop_name, "status") == 0 && length >= 1) {
+                if (sidecar_strcmp(prop_name, "status") == 0 && length >= 1) {
                     cpu->has_status = 1;
                     cpu->status_offset = value_offset;
                     cpu->status_length = length;

@@ -522,7 +522,14 @@ pub fn plan_layout(
             .context("dtb region overflow")?;
         subtract_range(&mut free, dtb_addr, end);
     }
-    let (reserved_base, _) = find_candidate(&free, kernel_end, reserved_size)
+    // Prefer leaving a 4 MiB safety gap after the kernel before reserving
+    // sidecar memory; fall back to the bare kernel end when the gap would not
+    // leave enough room.
+    let gap_floor = kernel_end
+        .checked_add(4 * 1024 * 1024)
+        .context("kernel + 4 MiB gap overflow")?;
+    let (reserved_base, _) = find_candidate(&free, gap_floor, reserved_size)
+        .or_else(|| find_candidate(&free, kernel_end, reserved_size))
         .or_else(|| find_candidate(&free, 0, reserved_size))
         .context("no free 2 MiB-aligned region for sidecar reservation")?;
     let reserved_end = reserved_base
@@ -771,7 +778,7 @@ mod tests {
         let blob = sample_fdt(&[(0x8000_0000, 0x1000_0000)], &[], &[]);
         let fdt = parse_fdt(&blob).unwrap();
         let plan = plan_layout(&fdt, 0x8000_0000, 0x400_0000, None, 6 * 1024 * 1024).unwrap();
-        assert_eq!(plan.reserved_base, 0x8400_0000);
+        assert_eq!(plan.reserved_base, 0x8440_0000);
         assert_eq!(plan.reserved_size, 6 * 1024 * 1024);
         assert!(plan_layout(&fdt, 0x8000_0000, 0x400_0000, None, 8 * 1024 * 1024).is_err());
         assert!(plan_layout(&fdt, 0x8000_0000, 0x400_0000, None, 3 * 1024 * 1024).is_err());
@@ -788,7 +795,7 @@ mod tests {
         let fdt = parse_fdt(&blob).unwrap();
         let mut plan = plan_layout(&fdt, 0x8000_0000, 0x400_0000, None, 4 * 1024 * 1024).unwrap();
         assert!(!layout_conflicts(&fdt, 0x8000_0000, 0x400_0000, &plan));
-        plan.reserved_base -= 2 * 1024 * 1024;
+        plan.reserved_base -= 10 * 1024 * 1024;
         assert!(layout_conflicts(&fdt, 0x8000_0000, 0x400_0000, &plan));
     }
 

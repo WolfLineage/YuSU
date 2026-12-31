@@ -135,11 +135,11 @@ static inline void sidecar_icache_sync(const void *address, size_t length) {
     uint64_t start = (uint64_t)address & ~63ull;
     uint64_t end = ((uint64_t)address + length + 63ull) & ~63ull;
     for (uint64_t p = start; p < end; p += 64)
-        __asm__ volatile("dc cvau, %0" ::"r"(p) : "memory");
+        __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+    __asm__ volatile("ic ialluis" ::: "memory");
     __asm__ volatile("dsb ish" ::: "memory");
-    for (uint64_t p = start; p < end; p += 64)
-        __asm__ volatile("ic ivau, %0" ::"r"(p) : "memory");
-    __asm__ volatile("dsb ish\nisb" ::: "memory");
+    __asm__ volatile("isb" ::: "memory");
 #else
     (void)address;
     (void)length;

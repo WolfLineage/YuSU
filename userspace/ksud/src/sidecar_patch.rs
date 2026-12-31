@@ -6,10 +6,9 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::Read;
 
 use android_bootimg::parser::BootImage;
-use android_bootimg::patcher::BootImagePatchOption;
 
 use anyhow::{Context, Result, ensure};
 
@@ -469,16 +468,35 @@ pub fn patch_boot_image(params: &PatchParams<'_>) -> Result<PatchReport> {
     kernel_blob[manifest_offset..manifest_offset + SIDECAR_MANIFEST_SIZE]
         .copy_from_slice(&manifest);
 
-    let mut boot_patcher = BootImagePatchOption::new(&boot_image);
-    // Pass true so the already raw ARM64 Image is written without recompression.
-    boot_patcher.replace_kernel(Box::new(Cursor::new(kernel_blob.clone())), true);
-    let mut repacked = Cursor::new(Vec::with_capacity(
-        params.boot_image.len() + kernel_blob.len(),
-    ));
-    boot_patcher
-        .patch(&mut repacked)
-        .context("failed to repack patched boot image")?;
-    let patched_image = repacked.into_inner();
+    // Assemble a clean `fastboot boot` image: 4096-byte header page, aligned
+    // kernel blob, then the original ramdisk (if any) with no partition tail
+    // padding and no AVB0/AVBf footers.
+    let kernel_blob_aligned = align_up_usize(kernel_blob.len(), BOOT_IMAGE_HEADER_SIZE);
+    kernel_blob.resize(kernel_blob_aligned, 0);
+    let mut ramdisk = Vec::new();
+    let ramdisk_len = if let Some(ramdisk_block) = boot_image.get_blocks().get_ramdisk() {
+        ramdisk_block
+            .dump(&mut ramdisk, false)
+            .context("failed to decompress boot ramdisk")?;
+        u32::try_from(ramdisk.len()).context("ramdisk too large for u32")?
+    } else {
+        0u32
+    };
+    let ramdisk_aligned = align_up_usize(ramdisk.len(), BOOT_IMAGE_HEADER_SIZE);
+    ramdisk.resize(ramdisk_aligned, 0);
+    let mut patched_image =
+        Vec::with_capacity(BOOT_IMAGE_HEADER_SIZE + kernel_blob.len() + ramdisk.len());
+    patched_image.extend_from_slice(&params.boot_image[..BOOT_IMAGE_HEADER_SIZE]);
+    write_u32_le(&mut patched_image, 8, u32::try_from(kernel_blob.len())?)
+        .context("kernel size does not fit in u32 header field")?;
+    write_u32_le(&mut patched_image, 12, ramdisk_len).context("ramdisk size write failed")?;
+    if version == 4 {
+        // Clear v4 signature_size so the temporary image carries no AVB blob.
+        write_u32_le(&mut patched_image, (BOOT_HEADER_V4_SIZE as usize) - 4, 0)
+            .context("boot v4 signature_size write failed")?;
+    }
+    patched_image.extend_from_slice(&kernel_blob);
+    patched_image.extend_from_slice(&ramdisk);
     let mut key_hex = String::with_capacity(64);
     for byte in params.auth_key {
         let _ = write!(key_hex, "{byte:02x}");
@@ -687,6 +705,54 @@ mod tests {
         let mut bad = make_boot_image(3, &make_kernel(false), &[]);
         bad[0] = b'X';
         assert!(parse_boot_image(&bad).is_err());
+    }
+
+    #[test]
+    fn patch_boot_image_no_avb_footer() {
+        for (version, mz) in [(3u32, false), (4u32, true)] {
+            let kernel = make_kernel(mz);
+            let boot = make_boot_image(version, &kernel, b"AVB0TAILAVBf");
+            let plan = sample_plan();
+            let key = [0x43u8; 32];
+            let profile = sample_profile();
+            let anchors = sample_anchors();
+            let dtb = vec![0x33u8; 32];
+            let params = PatchParams {
+                boot_image: &boot,
+                profile: &profile,
+                anchors: &anchors,
+                auth_key: &key,
+                plan: &plan,
+                dtb: &dtb,
+                authorized_uid: 1000,
+                failover: false,
+            };
+            let report = patch_boot_image(&params).unwrap();
+            let header_size = u32::from_le_bytes(report.patched[0x14..0x18].try_into().unwrap());
+            let kernel_aligned = align_up_usize(
+                report.manifest_offset as usize + SIDECAR_MANIFEST_SIZE,
+                BOOT_IMAGE_HEADER_SIZE,
+            );
+            assert_eq!(
+                report.patched.len(),
+                BOOT_IMAGE_HEADER_SIZE + kernel_aligned
+            );
+            assert_eq!(report.patched.len(), 4096 + kernel_aligned);
+            assert!(!report.patched.windows(4).any(|w| w == b"AVBf"));
+            assert!(!report.patched.windows(4).any(|w| w == b"AVB0"));
+            if version == 4 {
+                assert_eq!(header_size, BOOT_HEADER_V4_SIZE);
+                assert_eq!(
+                    u32::from_le_bytes(
+                        report.patched
+                            [(BOOT_HEADER_V4_SIZE as usize - 4)..(BOOT_HEADER_V4_SIZE as usize)]
+                            .try_into()
+                            .unwrap(),
+                    ),
+                    0
+                );
+            }
+        }
     }
 
     #[test]

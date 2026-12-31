@@ -81,7 +81,7 @@ static uint32_t build_fdt(uint8_t *out, uint32_t capacity) {
     emit_prop_u32("#size-cells", 2);
 
     emit_node("cpus");
-    emit_prop_u32("#address-cells", 1);
+    emit_prop_u32("#address-cells", 2);
     emit_prop_u32("#size-cells", 0);
     for (uint32_t cpu = 0; cpu < 3; cpu++) {
         char name[16];
@@ -92,7 +92,10 @@ static uint32_t build_fdt(uint8_t *out, uint32_t capacity) {
         name[4] = (char)('0' + cpu);
         name[5] = '\0';
         emit_node(name);
-        emit_prop_u32("reg", cpu);
+        uint8_t reg[8];
+        put_be32(reg + 0, 0);
+        put_be32(reg + 4, cpu == 0 ? 0x0u : (cpu == 1 ? 0x100u : 0x10100u));
+        emit_prop("reg", reg, sizeof(reg));
         emit_prop("status", "okay", 5);
         uint32_t capacity_value = cpu == 0 ? 1024u : (cpu == 1 ? 512u : 768u);
         emit_prop_u32("capacity-dmips-mhz", capacity_value);
@@ -379,7 +382,7 @@ int main(void) {
 
     struct sidecar_fdt_cpu chosen;
     CHECK(sidecar_fdt_pick_side_core(blob, sizeof(blob), &chosen) == 0);
-    CHECK(chosen.reg == 1);
+    CHECK(chosen.reg == 0x100);
     CHECK(chosen.capacity == 512);
     CHECK(sidecar_fdt_mark_status_fail(blob, sizeof(blob), &chosen) == 0);
     CHECK(memcmp(blob + chosen.status_offset, "fail", 5) == 0);
@@ -408,7 +411,7 @@ int main(void) {
     CHECK(sidecar_fdt_summarize(blob, sizeof(blob), &summary) == 0);
     CHECK(summary.cpu_count == 3);
     CHECK(sidecar_fdt_pick_side_core(blob, sizeof(blob), &chosen) == 0);
-    CHECK(chosen.reg == 2);
+    CHECK(chosen.reg == 0x10100);
 
     static uint8_t blob2[4096];
     uint32_t total2 = build_fdt_v2(blob2, sizeof(blob2));
