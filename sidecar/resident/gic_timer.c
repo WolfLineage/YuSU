@@ -56,9 +56,11 @@ void sidecar_gic_init(uint64_t gicd_pa, uint64_t gicr_pa, uint64_t gicr_size) {
     uint64_t waker_addr = rd_base + 0x14u;
     uint32_t waker = mmio_read32_pa(waker_addr);
     mmio_write32_pa(waker_addr, waker & ~(1u << 1));
-    for (uint32_t spin = 0; spin < 100000u; spin++) {
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (uint32_t spin = 0; spin < 1000000u; spin++) {
         if ((mmio_read32_pa(waker_addr) & (1u << 2)) == 0)
             break;
+        __asm__ volatile("yield" ::: "memory");
     }
 
     g_gicr_sgi = (volatile uint32_t *)(rd_base + 0x10000ull);
@@ -78,9 +80,11 @@ void sidecar_gic_init(uint64_t gicd_pa, uint64_t gicr_pa, uint64_t gicr_size) {
     volatile uint32_t *cfg_word = (volatile uint32_t *)((uint64_t)g_gicr_sgi + 0xc04u);
     *cfg_word = *cfg_word & ~(1u << 28);
     mmio_write32(g_gicr_sgi, 0x100u, 1u << 30); /* GICR_ISENABLER0 */
+    __asm__ volatile("dsb sy\nisb" ::: "memory");
 #if defined(__aarch64__) && !defined(SIDECAR_HOST_TEST)
     uint64_t sre = 7ull;
     __asm__ volatile("msr icc_sre_el1, %0\nisb" ::"r"(sre) : "memory");
+    __asm__ volatile("msr icc_ctlr_el1, xzr\nisb" ::: "memory");
     __asm__ volatile("msr icc_pmr_el1, %0" ::"r"(0xffull));
     __asm__ volatile("msr icc_bpr1_el1, %0" ::"r"(0ull));
     __asm__ volatile("msr icc_igrpen1_el1, %0" ::"r"(1ull));

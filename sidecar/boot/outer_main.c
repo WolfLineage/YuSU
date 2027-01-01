@@ -54,7 +54,10 @@ sidecar_jump_kernel(uint64_t entry, uint64_t x0, uint64_t x1, uint64_t x2, uint6
     register uint64_t r2 __asm__("x2") = x2;
     register uint64_t r3 __asm__("x3") = x3;
     register uint64_t r4 __asm__("x4") = entry;
-    __asm__ volatile("br %4"
+    __asm__ volatile("msr daifset, #0xf\n"
+                     "dsb sy\n"
+                     "isb\n"
+                     "br %4"
                      :
                      : "r"(r0), "r"(r1), "r"(r2), "r"(r3), "r"(r4)
                      : "memory");
@@ -316,6 +319,5 @@ void outer_main(uint64_t outer_base, uint64_t boot_x0, uint64_t boot_x1, uint64_
     sidecar_restore_kernel_entry(&ctx);
     if (ctx.trace)
         sidecar_trace_log(ctx.trace, SIDECAR_STAGE_OUTER_RESTORED, 0, 0, 0);
-    sidecar_jump_kernel(ctx.kernel_base + ctx.meta->kernel_entry_offset, dtb_target,
-                        ctx.boot_x1, ctx.boot_x2, ctx.boot_x3);
+    sidecar_jump_kernel(ctx.kernel_base + ctx.meta->kernel_entry_offset, dtb_target, 0, 0, 0);
 }

@@ -212,36 +212,20 @@ pub fn decode_branch_offset(word: u32) -> Result<i64> {
     Ok(i64::from(signed) * 4)
 }
 
-/// Parses a PE32/PE32+ header and returns the entry point RVA.
-/// Android kernel images may be PE binaries whose entry point is not at
-/// offset 0 or 4, so the trampoline must be placed at the real entry RVA.
-pub fn pe_entry_rva(kernel: &[u8]) -> Result<usize> {
-    ensure!(
-        kernel.len() >= 0x40 && &kernel[..2] == b"MZ",
-        "kernel is not an MZ/PE image"
-    );
-    let pe_offset = read_u32_le(kernel, 0x3c)? as usize;
-    ensure!(
-        pe_offset + 24 <= kernel.len() && &kernel[pe_offset..pe_offset + 4] == b"PE\0\0",
-        "invalid PE signature at 0x{pe_offset:x}"
-    );
-    let opt_offset = pe_offset + 24;
-    ensure!(
-        opt_offset + 16 <= kernel.len(),
-        "PE optional header truncated"
-    );
-    let magic = u16::from_le_bytes([kernel[opt_offset], kernel[opt_offset + 1]]) as u32;
-    ensure!(
-        magic == 0x0000_020b || magic == 0x0000_010b,
-        "unsupported PE optional header magic 0x{magic:08x}"
-    );
-    let entry_rva = read_u32_le(kernel, opt_offset + 16)? as usize;
-    ensure!(entry_rva > 0, "PE entry RVA is zero");
-    ensure!(
-        entry_rva + 4 <= kernel.len(),
-        "PE entry RVA 0x{entry_rva:x} outside kernel blob"
-    );
-    Ok(entry_rva)
+/// Selects the ARM64 Linux boot-protocol entry hook offset from the first two
+/// words of the kernel image. Qualcomm ABL enters the kernel at
+/// `kernel_base + 0`, never at the PE `AddressOfEntryPoint`, so only an
+/// unconditional `B` at offset 0 or 4 is a valid hook target.
+pub fn select_arm64_entry_hook_offset(word0: u32, word1: u32) -> Result<usize> {
+    if (word0 >> 26) == 0x05 {
+        return Ok(0);
+    }
+    if (word1 >> 26) == 0x05 {
+        return Ok(4);
+    }
+    anyhow::bail!(
+        "kernel entry must be an unconditional ARM64 B at offset 0 or 4 (0x{word0:08x}, 0x{word1:08x})"
+    )
 }
 
 /// Patches the kernel entry instruction at `entry_offset` to branch to
@@ -252,8 +236,8 @@ pub fn encode_entry_trampoline(
     target_offset: usize,
 ) -> Result<u32> {
     ensure!(
-        entry_offset.is_multiple_of(4),
-        "kernel entry offset must be 4-byte aligned, got {entry_offset}"
+        entry_offset == 0 || entry_offset == 4,
+        "kernel entry offset must be 0 or 4, got {entry_offset}"
     );
     ensure!(
         target_offset.is_multiple_of(4),
@@ -277,8 +261,8 @@ pub fn restore_entry_trampoline(
     original_instruction: u32,
 ) -> Result<()> {
     ensure!(
-        entry_offset.is_multiple_of(4),
-        "kernel entry offset must be 4-byte aligned, got {entry_offset}"
+        entry_offset == 0 || entry_offset == 4,
+        "kernel entry offset must be 0 or 4, got {entry_offset}"
     );
     ensure!(
         entry_offset + 4 <= kernel.len(),
@@ -446,8 +430,10 @@ pub fn patch_boot_image(params: &PatchParams<'_>) -> Result<PatchReport> {
     let final_image_size = existing_image_size.max(required_image_size);
     boot_kernel[0x10..0x18].copy_from_slice(&final_image_size.to_le_bytes());
     let anchors = params.anchors.with_image_size(final_image_size)?;
-    let entry_offset = if boot_kernel.len() >= 2 && &boot_kernel[..2] == b"MZ" {
-        pe_entry_rva(&boot_kernel)?
+    let entry_offset = if boot_kernel.len() >= 8 {
+        let word0 = read_u32_le(&boot_kernel, 0)?;
+        let word1 = read_u32_le(&boot_kernel, 4)?;
+        select_arm64_entry_hook_offset(word0, word1)?
     } else {
         0usize
     };
@@ -511,9 +497,11 @@ pub fn patch_boot_image(params: &PatchParams<'_>) -> Result<PatchReport> {
     kernel_blob.resize(kernel_blob_aligned, 0);
     let mut ramdisk = Vec::new();
     let ramdisk_len = if let Some(ramdisk_block) = boot_image.get_blocks().get_ramdisk() {
+        // Preserve the original compressed ramdisk stream; decompressing a v3
+        // gzip ramdisk here would corrupt the boot payload.
         ramdisk_block
-            .dump(&mut ramdisk, false)
-            .context("failed to decompress boot ramdisk")?;
+            .dump(&mut ramdisk, true)
+            .context("failed to read boot ramdisk stream")?;
         u32::try_from(ramdisk.len()).context("ramdisk too large for u32")?
     } else {
         0u32
@@ -682,26 +670,30 @@ mod tests {
     fn make_kernel(mz: bool) -> Vec<u8> {
         let mut kernel = vec![0u8; 0x3000];
         if mz {
+            // ARM64 Linux boot protocol: offset 0 is MZ/`ccmp`, offset 4 is the
+            // unconditional `B primary_entry` that ABL actually executes.
             kernel[0..2].copy_from_slice(b"MZ");
-            // Minimal PE32+ header with entry RVA 4 so the patcher resolves the
-            // real entry point rather than assuming offset 4.
-            kernel[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-            kernel[0x40..0x44].copy_from_slice(b"PE\0\0");
-            kernel[0x44..0x46].copy_from_slice(&0xaa64u16.to_le_bytes());
-            kernel[0x46..0x48].copy_from_slice(&2u16.to_le_bytes());
-            kernel[0x48..0x4a].copy_from_slice(&0u16.to_le_bytes());
-            kernel[0x4a..0x4c].copy_from_slice(&0u16.to_le_bytes());
-            kernel[0x4c..0x50].copy_from_slice(&0u32.to_le_bytes());
-            // PE optional header begins at PE signature + 24 = 0x58.
-            kernel[0x58..0x5a].copy_from_slice(&0x020bu16.to_le_bytes());
-            kernel[0x58 + 16..0x58 + 20].copy_from_slice(&4u32.to_le_bytes());
-            kernel[4..8].copy_from_slice(&0xd503_201fu32.to_le_bytes());
+            kernel[4..8].copy_from_slice(&0x1400_0000u32.to_le_bytes());
         } else {
-            kernel[0..4].copy_from_slice(&0xd503_201fu32.to_le_bytes());
+            kernel[0..4].copy_from_slice(&0x1400_0000u32.to_le_bytes());
         }
         kernel[0x10..0x18].copy_from_slice(&0x2000u64.to_le_bytes());
         kernel[0x38..0x3c].copy_from_slice(&SIDECAR_ARM64_IMAGE_MAGIC.to_le_bytes());
         kernel
+    }
+
+    #[test]
+    fn select_arm64_entry_hook_offset_accepts_b_at_zero_or_four() {
+        assert_eq!(
+            select_arm64_entry_hook_offset(0x1400_0000, 0xd503_201f).unwrap(),
+            0
+        );
+        assert_eq!(
+            select_arm64_entry_hook_offset(0x4d5a_40fa, 0x1400_0000).unwrap(),
+            4
+        );
+        assert!(select_arm64_entry_hook_offset(0x4d5a_40fa, 0xd503_201f).is_err());
+        assert!(select_arm64_entry_hook_offset(0x0, 0x0).is_err());
     }
 
     #[test]

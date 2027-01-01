@@ -68,6 +68,20 @@ static inline void sidecar_memset(void *dst, int value, size_t length) {
 static inline void sidecar_memcpy(void *dst, const void *src, size_t length) {
     uint8_t *out = (uint8_t *)dst;
     const uint8_t *in = (const uint8_t *)src;
+    // Fast path: both pointers 8-byte aligned, copy as uint64_t.
+    if ((((uintptr_t)dst | (uintptr_t)src) & 7u) == 0u) {
+        uint64_t *out64 = (uint64_t *)out;
+        const uint64_t *in64 = (const uint64_t *)in;
+        size_t words = length / 8u;
+        for (size_t i = 0; i < words; i++)
+            out64[i] = in64[i];
+        size_t tail = length & 7u;
+        out += words * 8u;
+        in += words * 8u;
+        for (size_t i = 0; i < tail; i++)
+            out[i] = in[i];
+        return;
+    }
     for (size_t i = 0; i < length; i++)
         out[i] = in[i];
 }

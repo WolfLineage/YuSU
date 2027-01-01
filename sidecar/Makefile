@@ -12,6 +12,7 @@ FW_LD ?= $(NDK_BIN)/ld.lld
 FW_OBJCOPY ?= $(NDK_BIN)/llvm-objcopy
 FW_CFLAGS ?= -ffreestanding -nostdlib -fno-pic -fno-pie -fno-builtin -fno-stack-protector \
 	-fno-asynchronous-unwind-tables -mgeneral-regs-only -march=armv8-a -O2 -Wall -Wextra -Werror \
+	-mstrict-align \
 	-Iabi -Iboot -Iresident
 
 BUILD := build

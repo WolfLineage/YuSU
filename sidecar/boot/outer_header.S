@@ -25,8 +25,13 @@ sidecar_outer_meta:
     .type outer_entry, %function
 outer_entry:
     .inst 0xd503245f
-    adr x23, outer_entry
+    bti c
+    adrp x23, outer_entry
     sub x23, x23, #0x80
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
     adrp x1, __bss_start
     add x1, x1, :lo12:__bss_start
     adrp x2, __bss_end
@@ -41,10 +46,6 @@ outer_entry:
     adrp x9, __boot_stack_top
     add x9, x9, :lo12:__boot_stack_top
     mov sp, x9
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    mov x22, x3
     mov x0, x23
     mov x1, x19
     mov x2, x20
