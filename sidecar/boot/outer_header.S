@@ -25,8 +25,7 @@ sidecar_outer_meta:
     .type outer_entry, %function
 outer_entry:
     .inst 0xd503245f
-    bti c
-    adrp x23, outer_entry
+    adr x23, outer_entry
     sub x23, x23, #0x80
     mov x19, x0
     mov x20, x1

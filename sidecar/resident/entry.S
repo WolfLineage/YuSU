@@ -6,26 +6,32 @@
 sidecar_inner_entry:
     .inst 0xd503245f
     msr daifset, #0xf
-    mrs x0, currentel
-    cmp x0, #2
+    mov x19, x0
+    mrs x9, CurrentEL
+    cmp x9, #0x8
     b.ne 1f
-    /* EL2 -> EL1 downgrade via standard sequence. */
-    mrs x1, icc_sre_el2
-    orr x1, x1, #7
-    msr icc_sre_el2, x1
-    mrs x1, hcr_el2
-    orr x1, x1, #(1u << 31)
-    msr hcr_el2, x1
-    mrs x1, cnthctl_el2
-    orr x1, x1, #3
-    msr cnthctl_el2, x1
-    mrs x1, cntvoff_el2
-    msr cntvoff_el2, x1
-    mov x1, #0x3c5
-    msr spsr_el2, x1
+    /* EL2 -> EL1 downgrade (AArch64 EL1h, DAIF masked). */
+    mrs x9, icc_sre_el2
+    mov x10, #9
+    orr x9, x9, x10
+    msr icc_sre_el2, x9
+    isb
+    mov x9, #(1 << 31)
+    msr hcr_el2, x9
+    mrs x9, cptr_el2
+    bic x9, x9, #(1 << 10)
+    msr cptr_el2, x9
+    mov x9, #3
+    msr cnthctl_el2, x9
+    msr cntvoff_el2, xzr
+    adr x9, 1f
+    msr elr_el2, x9
+    mov x9, #0x3c5
+    msr spsr_el2, x9
+    isb
     eret
 1:
-    mov x19, x0
+    msr spsel, #1
     adrp x1, __bss_start
     add x1, x1, :lo12:__bss_start
     adrp x2, __bss_end
@@ -36,7 +42,6 @@ sidecar_inner_entry:
     str xzr, [x1], #8
     b 2b
 3:
-    msr spsel, #1
     adrp x1, sidecar_vectors
     add x1, x1, :lo12:sidecar_vectors
     msr vbar_el1, x1
@@ -47,8 +52,8 @@ sidecar_inner_entry:
     mov sp, x1
     mov x0, x19
     bl inner_main
-3:
+4:
     wfi
-    b 3b
+    b 4b
     .size sidecar_inner_entry, . - sidecar_inner_entry
     .ltorg
