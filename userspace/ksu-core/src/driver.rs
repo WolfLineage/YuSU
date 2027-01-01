@@ -8,13 +8,8 @@ use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
 use crate::uapi;
 
-/// XOR `0x40` encoded `[yusu_drv]`.
-const DRV_MARKER_ENC: [u8; 10] = [0x1B, 0x39, 0x35, 0x33, 0x35, 0x1F, 0x24, 0x32, 0x36, 0x1D];
-
-/// XOR `0x40` encoded `[yusu_drv_su]`.
-const SU_DRV_MARKER_ENC: [u8; 13] = [
-    0x1B, 0x39, 0x35, 0x33, 0x35, 0x1F, 0x24, 0x32, 0x36, 0x1F, 0x33, 0x35, 0x1D,
-];
+/// Generic anon-inode name shared with the kernel driver fd (`[eventpoll]`).
+pub const DRIVER_ANON_TARGET: &str = "anon_inode:[eventpoll]";
 
 const MODE_SCAN_ONLY: u8 = 0;
 const MODE_SCAN_OR_REBOOT: u8 = 1;
@@ -32,8 +27,9 @@ static DRIVER_FD: AtomicI32 = AtomicI32::new(-1);
 pub enum DriverFdMode {
     /// Manager mode: scans `/proc/self/fd` only, never invokes `SYS_reboot`.
     ScanOnly,
-    /// Daemon mode: prefers `[yusu_drv_su]`, falls back to `[yusu_drv]`,
-    /// then installs via `SYS_reboot` with `SIGSYS` protection.
+    /// Daemon mode: prefers a su-session driver FD, falls back to any
+    /// verified driver FD, then installs via `SYS_reboot` with `SIGSYS`
+    /// protection.
     ScanOrReboot,
 }
 
@@ -54,17 +50,6 @@ pub fn mode() -> DriverFdMode {
     }
 }
 
-/// Decodes a XOR `0x40` obfuscated marker onto a caller-provided stack buffer
-/// without allowing LLVM to fold the plaintext into `.rodata`.
-pub(crate) fn decode_marker<'a>(enc: &[u8], buf: &'a mut [u8]) -> &'a str {
-    let key = core::hint::black_box(0x40u8);
-    let len = enc.len().min(buf.len());
-    for (dst, &b) in buf[..len].iter_mut().zip(&enc[..len]) {
-        *dst = core::hint::black_box(b) ^ key;
-    }
-    core::str::from_utf8(&buf[..len]).unwrap_or("")
-}
-
 // SIGSYS handling for seccomp-restricted SYS_reboot probes.
 std::thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
@@ -75,6 +60,7 @@ std::thread_local! {
 
 const SYS_SECCOMP: libc::c_int = 1;
 
+#[cfg(any(target_os = "android", target_os = "linux"))]
 fn with_svc_call<F, R>(call: F) -> R
 where
     F: FnOnce() -> R,
@@ -85,6 +71,7 @@ where
     result
 }
 
+#[cfg(any(target_os = "android", target_os = "linux"))]
 fn take_sigsys_occurred() -> bool {
     SIGSYS_OCCURRED.with(|occurred| occurred.replace(false))
 }
@@ -102,22 +89,38 @@ extern "C" fn sigsys_handler(
             SIGSYS_OCCURRED.with(|occurred| occurred.set(true));
         }
 
-        #[cfg(not(target_arch = "riscv64"))]
+        #[cfg(all(
+            any(target_os = "android", target_os = "linux"),
+            not(target_arch = "riscv64")
+        ))]
         let ucontext = ctx.cast::<libc::ucontext_t>();
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            any(target_os = "android", target_os = "linux"),
+            target_arch = "aarch64"
+        ))]
         {
             (*ucontext).uc_mcontext.regs[0] = (-libc::EPERM) as u64;
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(
+            any(target_os = "android", target_os = "linux"),
+            target_arch = "x86_64"
+        ))]
         {
             let rax = libc::REG_RAX as usize;
             (*ucontext).uc_mcontext.gregs[rax] = i64::from(-libc::EPERM);
         }
-        #[cfg(target_arch = "riscv64")]
+        #[cfg(all(
+            any(target_os = "android", target_os = "linux"),
+            target_arch = "riscv64"
+        ))]
         {
             let ucontext = ctx.cast::<uapi::ucontext_t>();
             (*ucontext).uc_mcontext.__gregs[uapi::REG_A0 as usize] =
                 (-libc::EPERM) as libc::c_ulong;
+        }
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        {
+            let _ = ctx;
         }
     }
 }
@@ -137,21 +140,64 @@ pub fn setup_sigsys_handler() {
     }
 }
 
-fn scan_driver_fd(mode: DriverFdMode) -> io::Result<Option<RawFd>> {
-    let mut drv_buf = [0u8; 16];
-    let drv_marker = decode_marker(&DRV_MARKER_ENC, &mut drv_buf);
-
-    let mut su_buf = [0u8; 16];
-    let su_marker = if mode == DriverFdMode::ScanOrReboot {
-        Some(decode_marker(&SU_DRV_MARKER_ENC, &mut su_buf))
-    } else {
-        None
+/// Read-only probe: identifies a `KernelSU` driver FD without consulting any
+/// inode name. `KSU_IOCTL_GET_INFO` has no side effects; `KSU_IOCTL_GET_FD_INFO`
+/// exposes the caller's own permission bits (including su-session).
+fn probe_driver_fd(fd: RawFd) -> Option<u32> {
+    let mut info = uapi::ksu_get_info_cmd {
+        version: 0,
+        flags: 0,
+        features: 0,
+        uapi_version: 0,
     };
+    let ret = unsafe {
+        libc::ioctl(
+            fd as libc::c_int,
+            uapi::KSU_IOCTL_GET_INFO as _,
+            &raw mut info,
+        )
+    };
+    if ret < 0 || info.version == 0 {
+        return None;
+    }
+    let mut fd_info = uapi::ksu_get_fd_info_cmd {
+        permissions: 0,
+        reserved: 0,
+    };
+    let ret = unsafe {
+        libc::ioctl(
+            fd as libc::c_int,
+            uapi::KSU_IOCTL_GET_FD_INFO as _,
+            &raw mut fd_info,
+        )
+    };
+    Some(if ret == 0 { fd_info.permissions } else { 0 })
+}
 
-    let fd_dir = fs::read_dir("/proc/self/fd")?;
-    let mut driver_fd = None;
+/// Whether `fd` is a live `KernelSU` driver descriptor (read-only probe).
+pub fn is_ksu_driver_fd(fd: RawFd) -> bool {
+    probe_driver_fd(fd).is_some()
+}
 
-    for entry in fd_dir.flatten() {
+fn select_driver_fd(probed: impl IntoIterator<Item = (RawFd, u32)>) -> Option<RawFd> {
+    let mut regular = None;
+    let mut session = None;
+    for (fd, permissions) in probed {
+        if permissions & uapi::KSU_DRIVER_PERMISSION_SU_SESSION != 0 {
+            if session.is_none() {
+                session = Some(fd);
+            }
+        } else if regular.is_none() {
+            regular = Some(fd);
+        }
+    }
+    session.or(regular)
+}
+
+fn scan_driver_fd(_mode: DriverFdMode) -> io::Result<Option<RawFd>> {
+    let entries = fs::read_dir("/proc/self/fd")?;
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
         let Ok(fd_num) = entry.file_name().to_string_lossy().parse::<i32>() else {
             continue;
         };
@@ -162,24 +208,17 @@ fn scan_driver_fd(mode: DriverFdMode) -> io::Result<Option<RawFd>> {
         let Ok(target) = fs::read_link(&link_path) else {
             continue;
         };
-        let target_str = target.to_string_lossy();
-        let base = target_str.rsplit('/').next().unwrap_or(&target_str);
-
-        if let Some(su) = su_marker {
-            if base.strip_prefix("anon_inode:") == Some(su) {
-                return Ok(Some(fd_num));
-            }
-            if base.strip_prefix("anon_inode:") == Some(drv_marker) {
-                driver_fd = Some(fd_num);
-            }
-        } else if base.contains(drv_marker) {
-            return Ok(Some(fd_num));
+        if target.to_string_lossy() == DRIVER_ANON_TARGET {
+            candidates.push(fd_num);
         }
     }
-
-    Ok(driver_fd)
+    let probed = candidates
+        .into_iter()
+        .filter_map(|fd| probe_driver_fd(fd).map(|permissions| (fd, permissions)));
+    Ok(select_driver_fd(probed))
 }
 
+#[cfg(any(target_os = "android", target_os = "linux"))]
 fn install_driver_fd_via_reboot() -> Option<RawFd> {
     let mut fd: RawFd = -1;
     with_svc_call(|| unsafe {
@@ -196,6 +235,11 @@ fn install_driver_fd_via_reboot() -> Option<RawFd> {
         log::error!("KernelSU driver install syscall was blocked by seccomp");
     }
     (fd >= 0).then_some(fd)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn install_driver_fd_via_reboot() -> Option<RawFd> {
+    None
 }
 
 fn discover_driver_fd(mode: DriverFdMode) -> Option<RawFd> {
@@ -239,7 +283,7 @@ pub fn get_driver_fd() -> io::Result<RawFd> {
 /// Executes a raw ioctl against the kernel driver FD, preserving the exact OS errno.
 pub(crate) fn ksuctl<T>(request: u32, arg: *mut T) -> io::Result<i32> {
     let fd = get_driver_fd()?;
-    let ret = unsafe { libc::ioctl(fd as libc::c_int, request as libc::Ioctl, arg) };
+    let ret = unsafe { libc::ioctl(fd as libc::c_int, request as _, arg) };
     if ret < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -248,19 +292,26 @@ pub(crate) fn ksuctl<T>(request: u32, arg: *mut T) -> io::Result<i32> {
 
 /// Legacy `prctl(0xDEADBEEF, 2, ...)` info query for pre-supercall kernels.
 pub fn legacy_get_info() -> (i32, i32) {
-    let mut version: i32 = -1;
-    let mut flags: i32 = 0;
-    let mut result: i32 = 0;
-    unsafe {
-        libc::prctl(
-            0xDEAD_BEEF_u32 as libc::c_int,
-            2,
-            &raw mut version,
-            &raw mut flags,
-            &raw mut result,
-        );
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        let mut version: i32 = -1;
+        let mut flags: i32 = 0;
+        let mut result: i32 = 0;
+        unsafe {
+            libc::prctl(
+                0xDEAD_BEEF_u32 as libc::c_int,
+                2,
+                &raw mut version,
+                &raw mut flags,
+                &raw mut result,
+            );
+        }
+        (version, flags)
     }
-    (version, flags)
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    {
+        (-1, 0)
+    }
 }
 
 #[cfg(test)]
@@ -268,33 +319,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_drv_marker_roundtrip() {
-        let mut buf = [0u8; 16];
-        let decoded = decode_marker(&DRV_MARKER_ENC, &mut buf);
-        let expected: String = ['[', 'y', 'u', 's', 'u', '_', 'd', 'r', 'v', ']']
-            .into_iter()
-            .collect();
-        assert_eq!(decoded, expected);
+    fn select_driver_fd_prefers_su_session() {
+        let session = uapi::KSU_DRIVER_PERMISSION_SU_SESSION;
+        assert_eq!(session, 1);
+        assert_eq!(select_driver_fd([(3, 0), (7, session)]), Some(7));
+        assert_eq!(select_driver_fd([(3, 0), (4, 0)]), Some(3));
+        assert_eq!(select_driver_fd([(5, session)]), Some(5));
+        assert_eq!(select_driver_fd([]), None);
     }
 
     #[test]
-    fn decode_su_drv_marker_roundtrip() {
-        let mut buf = [0u8; 16];
-        let decoded = decode_marker(&SU_DRV_MARKER_ENC, &mut buf);
-        let expected: String = [
-            '[', 'y', 'u', 's', 'u', '_', 'd', 'r', 'v', '_', 's', 'u', ']',
-        ]
-        .into_iter()
-        .collect();
-        assert_eq!(decoded, expected);
-    }
-
-    #[test]
-    fn decode_marker_respects_small_buffer() {
-        let mut small = [0u8; 4];
-        let decoded = decode_marker(&DRV_MARKER_ENC, &mut small);
-        assert_eq!(decoded.len(), 4);
-        assert_eq!(decoded, "[yus");
+    fn probe_rejects_invalid_fd() {
+        assert!(probe_driver_fd(-1).is_none());
+        assert!(!is_ksu_driver_fd(-1));
     }
 
     #[test]

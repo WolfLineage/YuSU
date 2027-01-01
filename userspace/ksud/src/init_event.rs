@@ -45,6 +45,17 @@ pub fn on_post_fs_data() -> Result<()> {
     // always detect the manager through the stock KSU paths.
     let _ = utils::link_ksud_to_bin();
 
+    // Startup ledger accounting must happen before features/modules are
+    // applied so a repeatedly failing change can be isolated precisely.
+    match crate::quarantine::on_post_fs_data() {
+        Ok(Some(entry)) => warn!(
+            "quarantined {:?}/{}: {}",
+            entry.kind, entry.id, entry.reason
+        ),
+        Ok(None) => {}
+        Err(error) => error!("quarantine ledger error: {error:#}"),
+    }
+
     ksucalls::report_post_fs_data();
 
     if ksucalls::check_kernel_fastbootd() && request_fastbootd_reboot() {
@@ -210,6 +221,7 @@ pub fn on_services() {
 }
 
 pub fn on_boot_completed() {
+    crate::quarantine::mark_stable();
     if let Err(e) = ksucalls::ensure_uapi_version_matched() {
         error!("{e:#}, skip on_boot_completed");
         return;

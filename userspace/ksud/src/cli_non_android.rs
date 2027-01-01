@@ -26,6 +26,13 @@ enum Commands {
     /// Always operates on a boot image; never selects init_boot or vendor_boot.
     BootPatchV2(BootPatchV2Args),
 
+    /// Experimental EL1 sidecar tools (opt-in `sidecar` feature)
+    #[cfg(feature = "sidecar")]
+    Sidecar {
+        #[command(subcommand)]
+        command: crate::sidecar_cli::SidecarCommand,
+    },
+
     /// Get apk size and hash
     GetSign {
         /// apk path
@@ -55,6 +62,9 @@ pub fn run() -> Result<()> {
         Commands::BootRestore(boot_restore) => crate::boot_patch::restore(boot_restore),
 
         Commands::BootPatchV2(patch) => crate::lkm_image::patch_boot(&patch),
+
+        #[cfg(feature = "sidecar")]
+        Commands::Sidecar { command } => crate::sidecar_cli::run_sidecar_command(command),
 
         Commands::SupportedKmis => {
             let kmi = crate::assets::list_supported_kmi();

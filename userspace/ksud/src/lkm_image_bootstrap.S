@@ -9,6 +9,29 @@
  */
 
 /*
+ * Capsule header layout (see lkm_image.rs CAPSULE_* constants):
+ *   0   magic            8   version u32       12  header_size u32
+ *   16  capsule_size     24  module_offset     32  module_size
+ *   40  fixup_offset     48  fixup_count       56  flags
+ *   64  module sha256[32] 96 args_offset       104 args_size
+ *   112 crc32c u32       116 diag last_stage   120 diag status i32
+ *   124 reserved (zero)
+ */
+.equ KSU_STAGE_BAD_MAGIC, 1
+.equ KSU_STAGE_BAD_VERSION, 2
+.equ KSU_STAGE_BAD_HEADER, 3
+.equ KSU_STAGE_CRC_MISMATCH, 4
+.equ KSU_STAGE_VMALLOC_FAILED, 5
+.equ KSU_STAGE_LOAD_MODULE_FAILED, 6
+.equ KSU_STAGE_LOAD_MODULE_DONE, 7
+
+.macro ksu_fail stage, status
+    mov w24, #\stage
+    mov w25, #\status
+    b .Lbootstrap_fail
+.endm
+
+/*
  * capsule_phys = __pa_symbol(_text) + capsule_image_offset
  * capsule_virt = (capsule_phys - memstart_addr) | PAGE_OFFSET
  */
@@ -41,6 +64,7 @@ ksu_bootstrap:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
 
     /* Preserve the original kernel_init() call first. */
     bl ksu_ext_async_synchronize_full
@@ -51,48 +75,89 @@ ksu_bootstrap:
     ldr x8, [x23, #0]
     ldr x9, =ksu_capsule_magic
     cmp x8, x9
-    b.ne .Lbootstrap_out
+    b.eq .Lmagic_ok
+    ksu_fail KSU_STAGE_BAD_MAGIC, 0
+.Lmagic_ok:
     ldr w8, [x23, #8]
     ldr w9, =ksu_capsule_version
     cmp w8, w9
-    b.ne .Lbootstrap_out
+    b.eq .Lversion_ok
+    ksu_fail KSU_STAGE_BAD_VERSION, 0
+.Lversion_ok:
     ldr w8, [x23, #12]
     ldr w9, =ksu_capsule_header_size
     cmp w8, w9
-    b.ne .Lbootstrap_out
+    b.eq .Lheader_size_ok
+    ksu_fail KSU_STAGE_BAD_HEADER, 0
+.Lheader_size_ok:
     ldr x8, [x23, #16]
     ldr x9, =ksu_capsule_size
     cmp x8, x9
-    b.ne .Lbootstrap_out
+    b.eq .Lcapsule_size_ok
+    ksu_fail KSU_STAGE_BAD_HEADER, 0
+.Lcapsule_size_ok:
     ldr x8, [x23, #24]
     ldr x9, =ksu_module_capsule_offset
     cmp x8, x9
-    b.ne .Lbootstrap_out
+    b.eq .Lmodule_offset_ok
+    ksu_fail KSU_STAGE_BAD_HEADER, 0
+.Lmodule_offset_ok:
     ldr x8, [x23, #32]
     ldr x9, =ksu_module_size
     cmp x8, x9
-    b.ne .Lbootstrap_out
+    b.eq .Lmodule_size_ok
+    ksu_fail KSU_STAGE_BAD_HEADER, 0
+.Lmodule_size_ok:
     ldr x8, [x23, #40]
     ldr x9, =ksu_fixup_capsule_offset
     cmp x8, x9
-    b.ne .Lbootstrap_out
+    b.eq .Lfixup_offset_ok
+    ksu_fail KSU_STAGE_BAD_HEADER, 0
+.Lfixup_offset_ok:
     ldr x8, [x23, #48]
     ldr x9, =ksu_fixup_count
     cmp x8, x9
-    b.ne .Lbootstrap_out
+    b.eq .Lfixup_count_ok
+    ksu_fail KSU_STAGE_BAD_HEADER, 0
+.Lfixup_count_ok:
     ldr x8, [x23, #96]
     ldr x9, =ksu_args_capsule_offset
     cmp x8, x9
-    b.ne .Lbootstrap_out
+    b.eq .Largs_offset_ok
+    ksu_fail KSU_STAGE_BAD_HEADER, 0
+.Largs_offset_ok:
     ldr x8, [x23, #104]
     ldr x9, =ksu_args_size
     cmp x8, x9
-    b.ne .Lbootstrap_out
+    b.eq .Largs_size_ok
+    ksu_fail KSU_STAGE_BAD_HEADER, 0
+.Largs_size_ok:
+
+    /* CRC32C over fixed metadata [0,112) and payload [128,capsule_size). */
+    movn w0, #0
+    mov x1, x23
+    mov w2, #112
+    bl .Lksu_crc32c_update
+    ldr x3, =ksu_capsule_header_size
+    add x1, x23, x3
+    ldr x2, =ksu_capsule_size
+    sub x2, x2, x3
+    bl .Lksu_crc32c_update
+    mvn w0, w0
+    ldr w9, =ksu_capsule_crc32c
+    cmp w0, w9
+    b.eq .Lcrc_ok
+    ksu_fail KSU_STAGE_CRC_MISMATCH, 0
+.Lcrc_ok:
 
     /* load_module() owns and vfree()s this temporary copy. */
     ldr x0, =ksu_module_size
     bl ksu_ext_vmalloc
-    cbz x0, .Lbootstrap_out
+    cbnz x0, .Lvmalloc_ok
+    movn w25, #11
+    mov w24, #KSU_STAGE_VMALLOC_FAILED
+    b .Lbootstrap_fail
+.Lvmalloc_ok:
     // x19: vmalloc-ed ksu module
     mov x19, x0
 
@@ -142,16 +207,62 @@ ksu_bootstrap:
     add x1, x23, x8
     mov x2, xzr
     bl ksu_ext_load_module
+    mov w25, w0
     add sp, sp, x20
+    mov w24, #KSU_STAGE_LOAD_MODULE_DONE
+    cbz w25, .Lbootstrap_store_diag
+    mov w24, #KSU_STAGE_LOAD_MODULE_FAILED
+    b .Lbootstrap_fail
+.Lbootstrap_store_diag:
+    str w24, [x23, #116]
+    str w25, [x23, #120]
     b .Lbootstrap_out
 
+.Lbootstrap_fail:
+    /* Diagnostic record: (stage, status) in the capsule header. */
+    str w24, [x23, #116]
+    str w25, [x23, #120]
+    ldr x9, =ksu_has_printk
+    cbz x9, .Lbootstrap_out
+    adrp x0, .Lksu_err_msg
+    add x0, x0, :lo12:.Lksu_err_msg
+    mov w1, w24
+    mov w2, w25
+    bl ksu_ext_printk
+
 .Lbootstrap_out:
+    ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
     .size ksu_bootstrap, . - ksu_bootstrap
+
+/*
+ * w0: running CRC32C state (pre-final-xor)
+ * x1: data pointer, x2: byte count
+ * Preserves x19-x26; clobbers w0, w3-w5, x1, x2.
+ */
+.Lksu_crc32c_update:
+    cbz x2, .Lcrc32c_done
+    ldr w4, =0x82f63b78
+.Lcrc32c_byte_loop:
+    ldrb w3, [x1], #1
+    eor w0, w0, w3
+    mov w5, #8
+.Lcrc32c_bit_loop:
+    tst w0, #1
+    lsr w0, w0, #1
+    b.eq .Lcrc32c_no_xor
+    eor w0, w0, w4
+.Lcrc32c_no_xor:
+    subs w5, w5, #1
+    b.ne .Lcrc32c_bit_loop
+    subs x2, x2, #1
+    b.ne .Lcrc32c_byte_loop
+.Lcrc32c_done:
+    ret
 
 /*
  * This replaces the arm64_memblock_init() call that reserves
@@ -200,3 +311,8 @@ ksu_strndup_user_adapter:
     .size ksu_strndup_user_adapter, . - ksu_strndup_user_adapter
 
     .ltorg
+
+    .section .rodata.ksu_bootstrap, "a"
+    .balign 8
+.Lksu_err_msg:
+    .asciz "\nksu: bootstrap stage=%u status=%d\n"

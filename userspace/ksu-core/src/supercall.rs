@@ -192,6 +192,18 @@ pub fn set_selinux_hide_enabled(enabled: bool) -> i32 {
     }
 }
 
+pub fn is_module_list_hide_enabled() -> bool {
+    is_feature_enabled(uapi::ksu_feature_id_KSU_FEATURE_MODULE_LIST_HIDE)
+}
+
+pub fn set_module_list_hide_enabled(enabled: bool) -> bool {
+    set_feature(
+        uapi::ksu_feature_id_KSU_FEATURE_MODULE_LIST_HIDE,
+        u64::from(enabled),
+    )
+    .is_ok()
+}
+
 #[cfg(feature = "ksud-calls")]
 mod ksud_calls {
     use std::ffi::CString;
@@ -459,6 +471,35 @@ mod ksud_calls {
             return Err(io::Error::other(format!("unexpected result: {result}")));
         }
         Ok(())
+    }
+
+    /// Reinserts the kernel module into the kernel's modules list if hidden.
+    pub fn restore_module_list() -> io::Result<()> {
+        driver::ksuctl(
+            uapi::KSU_IOCTL_RESTORE_MODULE_LIST,
+            std::ptr::null_mut::<u8>(),
+        )?;
+        Ok(())
+    }
+
+    /// Lists PIDs holding `KernelSU` driver, wrapper or UID-policy fds (root only).
+    /// Retries with a larger buffer when the returned count exceeds capacity.
+    pub fn get_fd_holders() -> io::Result<Vec<i32>> {
+        let mut capacity: u32 = 256;
+        loop {
+            let mut pids = vec![0i32; capacity as usize];
+            let mut cmd = uapi::ksu_get_fd_holders_cmd {
+                pids: pids.as_mut_ptr() as u64,
+                capacity,
+                count: 0,
+            };
+            driver::ksuctl(uapi::KSU_IOCTL_GET_FD_HOLDERS, &raw mut cmd)?;
+            if cmd.count <= capacity {
+                pids.truncate(cmd.count as usize);
+                return Ok(pids);
+            }
+            capacity = cmd.count;
+        }
     }
 }
 

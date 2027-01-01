@@ -124,6 +124,13 @@ enum Commands {
     /// Always operates on a boot image; never selects init_boot or vendor_boot.
     BootPatchV2(BootPatchV2Args),
 
+    /// Experimental EL1 sidecar tools (opt-in `sidecar` feature)
+    #[cfg(feature = "sidecar")]
+    Sidecar {
+        #[command(subcommand)]
+        command: crate::sidecar_cli::SidecarCommand,
+    },
+
     /// Show boot information
     BootInfo {
         #[command(subcommand)]
@@ -152,6 +159,27 @@ enum Commands {
     Initrc {
         #[command(subcommand)]
         command: Initrc,
+    },
+
+    /// Manage startup quarantine ledger
+    Quarantine {
+        #[command(subcommand)]
+        command: QuarantineCommand,
+    },
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum QuarantineCommand {
+    /// Show ledger stability and pending suspect status
+    Status,
+
+    /// List quarantined modules and features
+    List,
+
+    /// Clear a quarantine entry by module id or feature name
+    Clear {
+        /// module id or feature name
+        id: String,
     },
 }
 
@@ -811,6 +839,8 @@ pub fn run() -> Result<()> {
         },
         Commands::BootRestore(boot_restore) => crate::boot_patch::restore(boot_restore),
         Commands::BootPatchV2(patch) => crate::lkm_image::patch_boot(&patch),
+        #[cfg(feature = "sidecar")]
+        Commands::Sidecar { command } => crate::sidecar_cli::run_sidecar_command(command),
         Commands::Resetprop { args } => {
             let mut full_args = vec!["resetprop".to_string()];
             full_args.extend(args);
@@ -831,6 +861,40 @@ pub fn run() -> Result<()> {
         },
         Commands::Initrc { command } => match command {
             Initrc::Refresh => regenerate_preinit(),
+        },
+        Commands::Quarantine { command } => match command {
+            QuarantineCommand::Status => {
+                let ledger = crate::quarantine::load_system_ledger();
+                println!("generation: {}", ledger.generation);
+                println!("boot_stable: {}", ledger.boot_stable);
+                println!("pending_failures: {}", ledger.pending_failures);
+                match &ledger.pending_suspect {
+                    Some(suspect) => println!("pending_suspect: {:?}/{}", suspect.kind, suspect.id),
+                    None => println!("pending_suspect: none"),
+                }
+                println!("quarantined: {}", ledger.quarantined.len());
+                Ok(())
+            }
+            QuarantineCommand::List => {
+                let ledger = crate::quarantine::load_system_ledger();
+                if ledger.quarantined.is_empty() {
+                    println!("No quarantined entries");
+                } else {
+                    for entry in &ledger.quarantined {
+                        println!("{:?}\t{}\t{}", entry.kind, entry.id, entry.reason);
+                    }
+                }
+                Ok(())
+            }
+            QuarantineCommand::Clear { id } => {
+                let removed = crate::quarantine::clear_entry(&id)?;
+                if removed == 0 {
+                    println!("No quarantine entry for {id}");
+                } else {
+                    println!("Cleared {removed} entry/entries for {id}");
+                }
+                Ok(())
+            }
         },
     };
 

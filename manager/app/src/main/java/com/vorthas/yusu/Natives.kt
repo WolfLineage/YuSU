@@ -63,6 +63,14 @@ object Natives {
     external fun uidShouldUmount(uid: Int): Boolean
 
     /**
+     * Optional sidecar SA channel hooks (sidecar feature builds only).
+     * Return 0 / empty when no sidecar is running.
+     */
+    external fun sidecarStatus(): Int
+    external fun sidecarBootTrace(keyPath: String?): String?
+    external fun sidecarRevive(keyPath: String?, packageName: String?): Boolean
+
+    /**
      * Get the profile of the given package.
      * @param key usually the package name
      * @return return null if failed.
@@ -96,6 +104,8 @@ object Natives {
      */
     external fun isSelinuxHideEnabled(): Boolean
     external fun setSelinuxHideEnabled(enabled: Boolean): Int
+    external fun isModuleListHideEnabled(): Boolean
+    external fun setModuleListHideEnabled(enabled: Boolean): Boolean
 
     /**
      * Get the user name for the uid.

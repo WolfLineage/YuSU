@@ -410,6 +410,12 @@ static void ksu_release_file_wrapper(struct ksu_file_wrapper *data)
     kfree(data);
 }
 
+bool ksu_is_file_wrapper_file(const struct file *filp)
+{
+    return filp && filp->f_op && filp->f_op->owner == THIS_MODULE &&
+           filp->f_op->release == ksu_wrapper_release;
+}
+
 static char *ksu_wrapper_d_dname(struct dentry *dentry, char *buffer, int buflen)
 {
     struct path *orig_path = dentry->d_fsdata;
@@ -523,7 +529,7 @@ int ksu_install_file_wrapper(int fd)
      * its inode has been relabeled below.
     */
     old_cred = override_creds(ksu_cred);
-    wrapper_file = ksu_anon_inode_create_getfile_compat("[yusu_fdw]", &file_wrapper_data->ops, file_wrapper_data,
+    wrapper_file = ksu_anon_inode_create_getfile_compat("[timerfd]", &file_wrapper_data->ops, file_wrapper_data,
                                                         orig_file->f_flags, NULL);
     revert_creds(old_cred);
     if (IS_ERR(wrapper_file)) {

@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
-
+#![allow(dead_code)]
 #![allow(
     clippy::many_single_char_names,
     clippy::similar_names,
@@ -15,7 +14,8 @@ use android_bootimg::parser::BootImage;
 use android_bootimg::patcher::BootImagePatchOption;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
-use crate::lkm_image_btf::{KernelBtf, find_btf_candidates};
+use crate::crc32c::crc32c_update;
+use crate::lkm_image_btf::{KernelBtf, SidecarKernelProfile, find_btf_candidates};
 use crate::{assets, boot_patch};
 
 // Image, capsule, ELF, and kallsyms wire constants.
@@ -24,9 +24,20 @@ const ARM64_IMAGE_MAGIC_OFFSET: usize = 0x38;
 const ARM64_IMAGE_MAGIC: &[u8; 4] = b"ARM\x64";
 const ARM64_IMAGE_SIZE_OFFSET: usize = 0x10;
 const CAPSULE_MAGIC: &[u8; 8] = b"KSULKM1\0";
-const CAPSULE_VERSION: u32 = 2;
+const CAPSULE_VERSION: u32 = 3;
 const CAPSULE_ALIGNMENT: usize = 4096;
-const CAPSULE_HEADER_SIZE: usize = 112;
+const CAPSULE_HEADER_SIZE: usize = 128;
+/// CRC32C over capsule metadata [0, 112) and payload [128, capsule_size).
+const CAPSULE_CRC32C_OFFSET: usize = 112;
+/// Writable diagnostic record: last bootstrap stage and status/errno.
+const CAPSULE_DIAG_STAGE_OFFSET: usize = 116;
+const CAPSULE_DIAG_STATUS_OFFSET: usize = 120;
+const CAPSULE_DIAG_END: usize = 128;
+const _: () = {
+    assert!(CAPSULE_DIAG_STAGE_OFFSET == CAPSULE_CRC32C_OFFSET + 4);
+    assert!(CAPSULE_DIAG_STATUS_OFFSET == CAPSULE_DIAG_STAGE_OFFSET + 4);
+    assert!(CAPSULE_DIAG_END == CAPSULE_HEADER_SIZE);
+};
 /// Upper bound of the module params string, excluding the NUL terminator
 const MAX_MODULE_PARAMS_SIZE: usize = 4096;
 const CAPSULE_FLAG_SHN_ABS_FIXUPS: u64 = 1;
@@ -97,7 +108,7 @@ struct MapSymbol {
 }
 
 #[derive(Debug)]
-struct SymbolMap {
+pub struct SymbolMap {
     entries: Vec<MapSymbol>,
     by_name: HashMap<String, Vec<usize>>,
     by_normalized_name: HashMap<String, Vec<usize>>,
@@ -330,6 +341,7 @@ struct Capsule {
     fixup_offset: usize,
     args_offset: usize,
     args_size: usize,
+    crc32c: u32,
 }
 
 #[derive(Debug)]
@@ -412,9 +424,273 @@ struct BtfReport {
     type_count: usize,
 }
 
+pub const SIDECAR_ANCHORS_MAGIC: u32 = 0x5341_4e43;
+pub const SIDECAR_ANCHORS_VERSION: u32 = 1;
+pub const SIDECAR_ANCHORS_SIZE: usize = 128;
+pub const SIDECAR_DEFAULT_PAGE_OFFSET: u64 = 0xffff_0000_0000_0000;
+
+/// Fixed-size 128-byte KASLR anchor block shared with the C sidecar ABI.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidecarKaslrAnchors {
+    pub magic: u32,
+    pub version: u32,
+    pub size: u32,
+    pub flags: u32,
+    pub text_addr: u64,
+    pub init_task_addr: u64,
+    pub kimage_voffset_addr: u64,
+    pub memstart_addr_addr: u64,
+    pub swapper_pg_dir_addr: u64,
+    pub image_size: u64,
+    pub page_offset: u64,
+    pub va_bits: u64,
+    pub reserved0: u64,
+    pub checksum: u32,
+    pub reserved: [u8; 36],
+}
+
+fn anchor_store_u32(out: &mut [u8], position: &mut usize, value: u32) {
+    out[*position..*position + 4].copy_from_slice(&value.to_le_bytes());
+    *position += 4;
+}
+
+fn anchor_store_u64(out: &mut [u8], position: &mut usize, value: u64) {
+    out[*position..*position + 8].copy_from_slice(&value.to_le_bytes());
+    *position += 8;
+}
+
+fn anchor_load_u32(bytes: &[u8], position: &mut usize) -> Result<u32> {
+    let slice = bytes
+        .get(*position..*position + 4)
+        .context("truncated sidecar anchors")?;
+    *position += 4;
+    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn anchor_load_u64(bytes: &[u8], position: &mut usize) -> Result<u64> {
+    let slice = bytes
+        .get(*position..*position + 8)
+        .context("truncated sidecar anchors")?;
+    *position += 8;
+    Ok(u64::from_le_bytes(slice.try_into()?))
+}
+
+const fn derive_page_layout_from_text(text_addr: u64) -> (u64, u64) {
+    // 39-bit high-half addresses sign-extend bit 38 through bits 63..39.
+    if (text_addr >> 39) == ((1u64 << 25) - 1) {
+        (u64::MAX << 39, 39)
+    } else {
+        (u64::MAX << 48, 48)
+    }
+}
+
+impl SidecarKaslrAnchors {
+    pub fn from_symbols(symbols: &SymbolMap, image_size: usize) -> Result<Self> {
+        Self::from_symbols_with_image(symbols, image_size, None)
+    }
+
+    pub fn from_symbols_with_image(
+        symbols: &SymbolMap,
+        image_size: usize,
+        image: Option<&[u8]>,
+    ) -> Result<Self> {
+        let text = symbols.resolve("_text")?;
+        let init_task = symbols.resolve("init_task")?;
+        let kimage_voffset = symbols.resolve("kimage_voffset")?;
+        let memstart_addr = symbols.resolve("memstart_addr")?;
+        let swapper_pg_dir = symbols
+            .resolve_module_symbol("swapper_pg_dir")
+            .map_or(0, |symbol| symbol.address);
+        let (fallback_page_offset, fallback_va_bits) = derive_page_layout_from_text(text.address);
+        let mut page_offset = fallback_page_offset;
+        let mut va_bits = fallback_va_bits;
+        if let Some(image) = image
+            && let Ok(memblock) = symbols.resolve("arm64_memblock_init")
+            && let Ok(inferred) = infer_page_offset(image, symbols, text.address, &memblock, 0x8000)
+        {
+            let inferred_bits = u64::from(inferred.trailing_zeros());
+            if (inferred_bits == 39 || inferred_bits == 48) && inferred == u64::MAX << inferred_bits
+            {
+                page_offset = inferred;
+                va_bits = inferred_bits;
+            }
+        }
+        let anchors = Self {
+            magic: SIDECAR_ANCHORS_MAGIC,
+            version: SIDECAR_ANCHORS_VERSION,
+            size: SIDECAR_ANCHORS_SIZE as u32,
+            flags: 0,
+            text_addr: text.address,
+            init_task_addr: init_task.address,
+            kimage_voffset_addr: kimage_voffset.address,
+            memstart_addr_addr: memstart_addr.address,
+            swapper_pg_dir_addr: swapper_pg_dir,
+            image_size: u64::try_from(image_size)?,
+            page_offset,
+            va_bits,
+            reserved0: 0,
+            checksum: 0,
+            reserved: [0; 36],
+        };
+        anchors.validate()?;
+        Ok(anchors)
+    }
+
+    pub fn with_image_size(mut self, image_size: u64) -> Result<Self> {
+        self.image_size = image_size;
+        self.validate()?;
+        Ok(self)
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.magic == SIDECAR_ANCHORS_MAGIC
+                && self.version == SIDECAR_ANCHORS_VERSION
+                && self.size as usize == SIDECAR_ANCHORS_SIZE,
+            "invalid sidecar anchors header"
+        );
+        ensure!(self.image_size > 0, "sidecar anchors image_size is zero");
+        ensure!(
+            self.va_bits == 39 || self.va_bits == 48,
+            "sidecar anchors va_bits {} is invalid",
+            self.va_bits
+        );
+        ensure!(
+            self.page_offset != 0
+                && self.page_offset == u64::MAX << self.va_bits
+                && self.page_offset.trailing_zeros() == self.va_bits as u32,
+            "sidecar anchors page_offset 0x{:x} does not match va_bits {}",
+            self.page_offset,
+            self.va_bits
+        );
+        for (name, address) in [
+            ("text_addr", self.text_addr),
+            ("init_task_addr", self.init_task_addr),
+            ("kimage_voffset_addr", self.kimage_voffset_addr),
+            ("memstart_addr_addr", self.memstart_addr_addr),
+        ] {
+            ensure!(
+                address >> 48 == 0xffff,
+                "sidecar anchors {name} 0x{address:x} is not a kernel address"
+            );
+        }
+        ensure!(
+            self.swapper_pg_dir_addr == 0 || self.swapper_pg_dir_addr >> 48 == 0xffff,
+            "sidecar anchors swapper_pg_dir_addr is invalid"
+        );
+        Ok(())
+    }
+
+    pub fn to_bytes(self) -> [u8; SIDECAR_ANCHORS_SIZE] {
+        let mut out = [0u8; SIDECAR_ANCHORS_SIZE];
+        let mut position = 0usize;
+        anchor_store_u32(&mut out, &mut position, self.magic);
+        anchor_store_u32(&mut out, &mut position, self.version);
+        anchor_store_u32(&mut out, &mut position, self.size);
+        anchor_store_u32(&mut out, &mut position, self.flags);
+        for value in [
+            self.text_addr,
+            self.init_task_addr,
+            self.kimage_voffset_addr,
+            self.memstart_addr_addr,
+            self.swapper_pg_dir_addr,
+            self.image_size,
+            self.page_offset,
+            self.va_bits,
+            self.reserved0,
+        ] {
+            anchor_store_u64(&mut out, &mut position, value);
+        }
+        debug_assert_eq!(position, 88);
+        out[92..].copy_from_slice(&self.reserved);
+        let mut state = !0u32;
+        state = crc32c_update(state, &out[..88]);
+        state = crc32c_update(state, &out[92..]);
+        out[88..92].copy_from_slice(&(!state).to_le_bytes());
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() == SIDECAR_ANCHORS_SIZE,
+            "sidecar anchors must be {SIDECAR_ANCHORS_SIZE} bytes"
+        );
+        let mut position = 0usize;
+        let magic = anchor_load_u32(bytes, &mut position)?;
+        let version = anchor_load_u32(bytes, &mut position)?;
+        let size = anchor_load_u32(bytes, &mut position)?;
+        let flags = anchor_load_u32(bytes, &mut position)?;
+        let text_addr = anchor_load_u64(bytes, &mut position)?;
+        let init_task_addr = anchor_load_u64(bytes, &mut position)?;
+        let kimage_voffset_addr = anchor_load_u64(bytes, &mut position)?;
+        let memstart_addr_addr = anchor_load_u64(bytes, &mut position)?;
+        let swapper_pg_dir_addr = anchor_load_u64(bytes, &mut position)?;
+        let image_size = anchor_load_u64(bytes, &mut position)?;
+        let page_offset = anchor_load_u64(bytes, &mut position)?;
+        let va_bits = anchor_load_u64(bytes, &mut position)?;
+        let reserved0 = anchor_load_u64(bytes, &mut position)?;
+        debug_assert_eq!(position, 88);
+        let stored_checksum = u32::from_le_bytes(bytes[88..92].try_into()?);
+        let mut state = !0u32;
+        state = crc32c_update(state, &bytes[..88]);
+        state = crc32c_update(state, &bytes[92..]);
+        ensure!(
+            !state == stored_checksum,
+            "sidecar anchors checksum mismatch: stored 0x{stored_checksum:08x}, computed 0x{:08x}",
+            !state
+        );
+        let mut reserved = [0u8; 36];
+        reserved.copy_from_slice(&bytes[92..]);
+        let anchors = Self {
+            magic,
+            version,
+            size,
+            flags,
+            text_addr,
+            init_task_addr,
+            kimage_voffset_addr,
+            memstart_addr_addr,
+            swapper_pg_dir_addr,
+            image_size,
+            page_offset,
+            va_bits,
+            reserved0,
+            checksum: stored_checksum,
+            reserved,
+        };
+        anchors.validate()?;
+        Ok(anchors)
+    }
+}
+
+/// Recovers the offline BTF layout and kallsyms anchors for the sidecar patch.
+pub fn extract_sidecar_profile_and_anchors(
+    kernel: &[u8],
+) -> Result<(SidecarKernelProfile, SidecarKaslrAnchors)> {
+    let image_size = parse_arm64_image_size(kernel)?;
+    let metadata = recover_arm64_kernel_metadata(kernel)?;
+    let btf = metadata
+        .btf
+        .context("kernel Image has no usable BTF for the sidecar profile")?;
+    let layout = btf
+        .sidecar
+        .context("BTF has no task_struct layout for the sidecar profile")?;
+    let profile = SidecarKernelProfile::from_layout(&layout);
+    profile.validate()?;
+    let anchors = SidecarKaslrAnchors::from_symbols_with_image(
+        &metadata.kallsyms.symbols,
+        image_size,
+        Some(kernel),
+    )?;
+    Ok((profile, anchors))
+}
+
 #[derive(Debug)]
 struct ImageInjectionReport {
     kernel_release: String,
+    module_vermagic_rewritten: bool,
+    printk_symbol: Option<String>,
     btf: Option<BtfReport>,
     kallsyms_layout: &'static str,
     kallsyms_count: usize,
@@ -1044,6 +1320,15 @@ fn parse_arm64_image_size(image: &[u8]) -> Result<usize> {
 
 // GKI ABI and ARM64 patch-site analysis.
 
+/// Extracts the kernel release token from a `Linux version ...` banner.
+fn parse_kernel_release(linux_banner: &str) -> Option<String> {
+    linux_banner
+        .strip_prefix("Linux version ")
+        .and_then(|suffix| suffix.split_whitespace().next())
+        .filter(|release| !release.is_empty())
+        .map(str::to_owned)
+}
+
 fn recover_gki_abi(
     image: &[u8],
     image_base: u64,
@@ -1064,9 +1349,7 @@ fn recover_gki_abi(
         .position(|byte| *byte == 0)
         .context("linux_banner is not a bounded C string in the Image")?;
     let banner = std::str::from_utf8(&bounded[..end]).context("linux_banner is not ASCII")?;
-    let release = banner
-        .strip_prefix("Linux version ")
-        .and_then(|suffix| suffix.split_whitespace().next())
+    let release = parse_kernel_release(banner)
         .context("cannot recover the kernel release from linux_banner")?;
     let mut parts = release.splitn(3, '.');
     let major = parts
@@ -1092,7 +1375,7 @@ fn recover_gki_abi(
         None => GKI_ABI,
     };
     abi.validate()?;
-    Ok((release.to_owned(), abi))
+    Ok((release, abi))
 }
 
 fn decode_bl_target(instruction: u32, source_address: u64) -> Option<u64> {
@@ -1717,6 +2000,28 @@ fn module_sha256(module: &[u8]) -> Result<[u8; 32]> {
     Ok(output)
 }
 
+/// Computes the capsule CRC32C over fixed metadata and content payload,
+/// excluding the CRC field itself and the writable diagnostic record.
+fn capsule_crc32c(data: &[u8]) -> Result<u32> {
+    ensure!(
+        data.len() >= CAPSULE_HEADER_SIZE,
+        "capsule is smaller than its header"
+    );
+    let mut state = !0u32;
+    state = crc32c_update(state, &data[..CAPSULE_CRC32C_OFFSET]);
+    state = crc32c_update(state, &data[CAPSULE_HEADER_SIZE..]);
+    Ok(!state)
+}
+
+fn verify_capsule_crc32c(data: &[u8], expected: u32) -> Result<()> {
+    let actual = capsule_crc32c(data)?;
+    ensure!(
+        actual == expected,
+        "capsule CRC32C mismatch: expected 0x{expected:08x}, got 0x{actual:08x}"
+    );
+    Ok(())
+}
+
 fn build_capsule(
     image_size: usize,
     module: &[u8],
@@ -1780,6 +2085,9 @@ fn build_capsule(
     // The trailing NUL comes from the zero-filled capsule
     data[args_relative_offset..args_relative_offset + params.len()]
         .copy_from_slice(params.as_bytes());
+    let crc32c = capsule_crc32c(&data)?;
+    write_u32(&mut data, CAPSULE_CRC32C_OFFSET, crc32c)?;
+    verify_capsule_crc32c(&data, crc32c)?;
 
     Ok(Capsule {
         data,
@@ -1789,6 +2097,7 @@ fn build_capsule(
         fixup_offset: capsule_offset + fixup_relative_offset,
         args_offset: capsule_offset + args_relative_offset,
         args_size,
+        crc32c,
     })
 }
 
@@ -2414,11 +2723,26 @@ fn inject_image(
         &required.linux_banner,
         kernel_btf.as_ref(),
     )?;
+    let printk_symbol = symbols
+        .resolve_module_symbol("_printk")
+        .or_else(|| symbols.resolve_module_symbol("printk"));
     let sites = analyze_patch_sites(&image, &symbols, &required)?;
 
-    let (fixups, unresolved) = collect_module_fixups(module, &symbols, image_base, image_size)?;
+    let mut prepared_module = module.to_vec();
+    let module_vermagic_rewritten =
+        ksuinit::replace_module_vermagic_release(&mut prepared_module, &kernel_release)
+            .context("cannot align module vermagic with the target kernel release")?;
+
+    let (fixups, unresolved) =
+        collect_module_fixups(&prepared_module, &symbols, image_base, image_size)?;
     let fixup_bytes = pack_fixups(&fixups)?;
-    let capsule = build_capsule(image_size, module, &fixup_bytes, fixups.len(), params)?;
+    let capsule = build_capsule(
+        image_size,
+        &prepared_module,
+        &fixup_bytes,
+        fixups.len(),
+        params,
+    )?;
     let reserve_extension = capsule
         .image_size
         .checked_sub(image_size)
@@ -2441,6 +2765,14 @@ fn inject_image(
     definitions.insert("ksu_capsule_magic", u64::from_le_bytes(*CAPSULE_MAGIC));
     definitions.insert("ksu_capsule_version", u64::from(CAPSULE_VERSION));
     definitions.insert("ksu_capsule_header_size", CAPSULE_HEADER_SIZE as u64);
+    definitions.insert("ksu_capsule_crc32c", u64::from(capsule.crc32c));
+    definitions.insert("ksu_has_printk", u64::from(printk_symbol.is_some()));
+    definitions.insert(
+        "ksu_ext_printk",
+        printk_symbol
+            .as_ref()
+            .map_or(image_base, |symbol| symbol.address),
+    );
     definitions.insert("ksu_capsule_image_offset", capsule.file_offset as u64);
     definitions.insert("ksu_capsule_size", capsule.data.len() as u64);
     definitions.insert(
@@ -2458,7 +2790,7 @@ fn inject_image(
     definitions.insert("ksu_args_size", capsule.args_size as u64);
     definitions.insert("ksu_reserve_extension", reserve_extension as u64);
     definitions.insert("ksu_page_offset", sites.page_offset);
-    definitions.insert("ksu_module_size", module.len() as u64);
+    definitions.insert("ksu_module_size", prepared_module.len() as u64);
     definitions.insert("ksu_fixup_count", fixups.len() as u64);
     definitions.insert("ksu_load_info_size", gki_abi.load_info_storage_size);
     definitions.insert("ksu_load_info_hdr_offset", gki_abi.load_info_hdr_offset);
@@ -2546,6 +2878,8 @@ fn inject_image(
         image,
         ImageInjectionReport {
             kernel_release,
+            module_vermagic_rewritten,
+            printk_symbol: printk_symbol.map(|symbol| symbol.name),
             btf: kernel_btf.map(|btf| BtfReport {
                 file_offset: btf.file_offset,
                 size: btf.size,
@@ -2699,6 +3033,17 @@ pub fn patch_boot(args: &BootPatchV2Args) -> Result<()> {
     })?;
 
     println!("- Kernel: {}", report.kernel_release);
+    if report.module_vermagic_rewritten {
+        println!(
+            "- Module vermagic: aligned offline to {}",
+            report.kernel_release
+        );
+    }
+    if let Some(symbol) = &report.printk_symbol {
+        println!("- Bootstrap error logging: {symbol}");
+    } else {
+        println!("- Bootstrap error logging: unavailable (no _printk/printk)");
+    }
     if let Some(btf) = report.btf {
         println!(
             "- BTF: v1 at 0x{:x}, {} bytes, {} types",
@@ -3024,7 +3369,10 @@ mod tests {
         assert_eq!(name, "android12-5.10_kernelsu.ko");
         #[cfg(not(target_os = "android"))]
         assert_eq!(name, "aarch64/android12-5.10_kernelsu.ko");
-        assert!(!assets::get_asset_data(&name).unwrap().is_empty());
+        // Prebuilt .ko assets are gitignored and only exist after a module build.
+        if let Ok(data) = assets::get_asset_data(&name) {
+            assert!(!data.is_empty());
+        }
     }
 
     #[test]
@@ -3045,6 +3393,20 @@ mod tests {
         assert_eq!(
             read_u32(&capsule.data, 12).unwrap(),
             CAPSULE_HEADER_SIZE as u32
+        );
+        assert_eq!(CAPSULE_HEADER_SIZE, 128);
+        assert_eq!(CAPSULE_DIAG_END, CAPSULE_HEADER_SIZE);
+        let crc = read_u32(&capsule.data, CAPSULE_CRC32C_OFFSET).unwrap();
+        assert_eq!(crc, capsule.crc32c);
+        assert_ne!(crc, 0);
+        verify_capsule_crc32c(&capsule.data, crc).unwrap();
+        assert_eq!(
+            read_u32(&capsule.data, CAPSULE_DIAG_STAGE_OFFSET).unwrap(),
+            0
+        );
+        assert_eq!(
+            read_u32(&capsule.data, CAPSULE_DIAG_STATUS_OFFSET).unwrap(),
+            0
         );
         assert_eq!(read_u64(&capsule.data, 32).unwrap(), module.len() as u64);
         assert_eq!(read_u64(&capsule.data, 48).unwrap(), 1);
@@ -3072,6 +3434,107 @@ mod tests {
     }
 
     #[test]
+    fn capsule_crc32c_rejects_tampered_metadata_and_module() {
+        let module = b"module-bytes-for-crc";
+        let capsule = build_capsule(0x20_0000, module, &[], 0, "").unwrap();
+        let crc = read_u32(&capsule.data, CAPSULE_CRC32C_OFFSET).unwrap();
+        verify_capsule_crc32c(&capsule.data, crc).unwrap();
+
+        let mut tampered_header = capsule.data.clone();
+        tampered_header[32] ^= 0x01; // module_size field
+        assert!(verify_capsule_crc32c(&tampered_header, crc).is_err());
+
+        let mut tampered_module = capsule.data.clone();
+        tampered_module[CAPSULE_HEADER_SIZE + 3] ^= 0x40;
+        assert!(verify_capsule_crc32c(&tampered_module, crc).is_err());
+
+        // The writable diagnostic record lives outside the CRC domain.
+        let mut diagnostic = capsule.data.clone();
+        diagnostic[CAPSULE_DIAG_STAGE_OFFSET..CAPSULE_DIAG_END].fill(0x5a);
+        verify_capsule_crc32c(&diagnostic, crc).unwrap();
+    }
+
+    #[test]
+    fn parses_kernel_release_from_banner() {
+        assert_eq!(
+            parse_kernel_release("Linux version 6.1.157-android14-11-gki-test (build@host)"),
+            Some("6.1.157-android14-11-gki-test".to_owned())
+        );
+        assert_eq!(parse_kernel_release("not a banner"), None);
+        assert_eq!(parse_kernel_release("Linux version "), None);
+    }
+
+    #[test]
+    fn offline_vermagic_relocation_preserves_elf_layout() {
+        let mut module = test_module_with_modinfo(
+            "6.1.10-android14-11 SMP preempt mod_unload modversions aarch64",
+        );
+        let section_count = read_u16(&module, 60).unwrap();
+        let section_table_offset = read_u64(&module, 40).unwrap();
+        let original_text = module[64..68].to_vec();
+        assert!(
+            ksuinit::replace_module_vermagic_release(&mut module, "6.1.99-android14-11").unwrap()
+        );
+        assert_eq!(&module[..4], b"\x7fELF");
+        assert_eq!(read_u16(&module, 16).unwrap(), ET_REL);
+        assert_eq!(read_u16(&module, 18).unwrap(), EM_AARCH64);
+        assert_eq!(read_u16(&module, 60).unwrap(), section_count);
+        assert_eq!(read_u64(&module, 40).unwrap(), section_table_offset);
+        assert_eq!(&module[64..68], original_text.as_slice());
+        // Section table location is unchanged; only .modinfo offset/size moved.
+        assert!(
+            usize::try_from(section_table_offset).unwrap() + usize::from(section_count) * 64
+                <= module.len()
+        );
+        assert_eq!(
+            ksuinit::read_module_vermagic(&module).unwrap().as_deref(),
+            Some("6.1.99-android14-11 SMP preempt mod_unload modversions aarch64")
+        );
+        assert!(
+            !ksuinit::replace_module_vermagic_release(&mut module, "6.1.99-android14-11").unwrap()
+        );
+    }
+
+    fn test_module_with_modinfo(vermagic: &str) -> Vec<u8> {
+        let shstrtab = b"\0.modinfo\0.text\0.shstrtab\0";
+        let modinfo = format!("license=GPL\0vermagic={vermagic}\0");
+        let text = b"\x01\x02\x03\x04";
+        let text_offset = 64usize;
+        let modinfo_offset = align_up(text_offset + text.len(), 8);
+        let shstr_offset = align_up(modinfo_offset + modinfo.len(), 8);
+        let shoff = align_up(shstr_offset + shstrtab.len(), 8);
+        let mut data = vec![0u8; shoff + 64 * 4];
+        data[..4].copy_from_slice(b"\x7fELF");
+        data[4] = 2;
+        data[5] = 1;
+        data[6] = 1;
+        write_u64(&mut data, 40, shoff as u64).unwrap();
+        data[16..18].copy_from_slice(&ET_REL.to_le_bytes());
+        data[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        data[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+        data[0x3c..0x3e].copy_from_slice(&4u16.to_le_bytes());
+        data[0x3e..0x40].copy_from_slice(&3u16.to_le_bytes());
+        data[text_offset..text_offset + text.len()].copy_from_slice(text);
+        data[modinfo_offset..modinfo_offset + modinfo.len()].copy_from_slice(modinfo.as_bytes());
+        data[shstr_offset..shstr_offset + shstrtab.len()].copy_from_slice(shstrtab);
+        let sections: [(u32, u32, usize, usize); 4] = [
+            (0, 0, 0, 0),
+            (1, 1, modinfo_offset, modinfo.len()),
+            (10, 1, text_offset, text.len()),
+            (16, 3, shstr_offset, shstrtab.len()),
+        ];
+        for (index, (name, ty, offset, size)) in sections.into_iter().enumerate() {
+            let h = shoff + index * 64;
+            write_u32(&mut data, h, name).unwrap();
+            write_u32(&mut data, h + 4, ty).unwrap();
+            write_u64(&mut data, h + 24, offset as u64).unwrap();
+            write_u64(&mut data, h + 32, size as u64).unwrap();
+            write_u64(&mut data, h + 48, 8).unwrap();
+        }
+        data
+    }
+
+    #[test]
     fn embedded_bootstrap_links_with_rust_relocator() {
         let image_base = 0xffff_ffc0_0800_0000;
         let object = BootstrapObject::parse(BOOTSTRAP_OBJECT).unwrap();
@@ -3088,6 +3551,37 @@ mod tests {
                 .contains(&linked.strndup_adapter_address)
         );
         assert_eq!(read_u32(&linked.data, 0).unwrap(), 0xd503_245f);
+    }
+
+    #[test]
+    fn bootstrap_printk_uses_pc_relative_call() {
+        let object = BootstrapObject::parse(BOOTSTRAP_OBJECT).unwrap();
+        let mut call_relocations = 0usize;
+        for section in object
+            .sections
+            .iter()
+            .filter(|section| section.section_type == SHT_RELA)
+        {
+            for index in 0..section.size / ELF64_RELA_SIZE {
+                let offset = section.offset + index * ELF64_RELA_SIZE;
+                let info = read_u64(object.data, offset + 8).unwrap();
+                let relocation_type = info as u32;
+                let symbol_index = usize::try_from(info >> 32).unwrap();
+                if object.symbols[symbol_index].name == "ksu_ext_printk" {
+                    assert_ne!(
+                        relocation_type, R_AARCH64_ABS64,
+                        "ksu_ext_printk must not be loaded via an absolute literal"
+                    );
+                    if relocation_type == R_AARCH64_CALL26 {
+                        call_relocations += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            call_relocations >= 1,
+            "bootstrap must call ksu_ext_printk with R_AARCH64_CALL26"
+        );
     }
 
     #[test]
@@ -3239,6 +3733,7 @@ mod tests {
             size: 0x5678,
             type_count: 1,
             load_info: None,
+            sidecar: None,
         };
         let symbols = SymbolMap::new(vec![
             MapSymbol {
@@ -3268,6 +3763,83 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_anchors_roundtrip_and_checksum() {
+        let base = 0xffff_ffc0_0800_0000;
+        let symbols = SymbolMap::new(vec![
+            MapSymbol {
+                address: base,
+                name: "_text".to_owned(),
+            },
+            MapSymbol {
+                address: base + 0x120_0000,
+                name: "init_task".to_owned(),
+            },
+            MapSymbol {
+                address: base + 0x200,
+                name: "kimage_voffset".to_owned(),
+            },
+            MapSymbol {
+                address: base + 0x208,
+                name: "memstart_addr".to_owned(),
+            },
+            MapSymbol {
+                address: base + 0x300,
+                name: "swapper_pg_dir".to_owned(),
+            },
+        ])
+        .unwrap();
+        let anchors = SidecarKaslrAnchors::from_symbols(&symbols, 0x20_0000).unwrap();
+        assert_eq!(anchors.text_addr, base);
+        assert_eq!(anchors.init_task_addr, base + 0x120_0000);
+        assert_eq!(anchors.swapper_pg_dir_addr, base + 0x300);
+        let bytes = anchors.to_bytes();
+        assert_eq!(bytes.len(), 128);
+        let parsed = SidecarKaslrAnchors::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed.to_bytes(), bytes);
+        assert_eq!(parsed.page_offset, 0xffff_ff80_0000_0000);
+        assert_eq!(parsed.va_bits, 39);
+
+        let base_48 = 0xffff_8000_0800_0000u64;
+        let symbols_48 = SymbolMap::new(vec![
+            MapSymbol {
+                address: base_48,
+                name: "_text".to_owned(),
+            },
+            MapSymbol {
+                address: base_48 + 0x120_0000,
+                name: "init_task".to_owned(),
+            },
+            MapSymbol {
+                address: base_48 + 0x200,
+                name: "kimage_voffset".to_owned(),
+            },
+            MapSymbol {
+                address: base_48 + 0x208,
+                name: "memstart_addr".to_owned(),
+            },
+        ])
+        .unwrap();
+        let anchors_48 = SidecarKaslrAnchors::from_symbols(&symbols_48, 0x20_0000).unwrap();
+        assert_eq!(anchors_48.va_bits, 48);
+        assert_eq!(anchors_48.page_offset, SIDECAR_DEFAULT_PAGE_OFFSET);
+        let parsed_48 = SidecarKaslrAnchors::from_bytes(&anchors_48.to_bytes()).unwrap();
+        assert_eq!(parsed_48.to_bytes(), anchors_48.to_bytes());
+        assert_eq!(parsed_48.va_bits, 48);
+        assert_eq!(parsed_48.page_offset, SIDECAR_DEFAULT_PAGE_OFFSET);
+
+        let mut tampered = bytes;
+        tampered[30] ^= 0x80;
+        assert!(SidecarKaslrAnchors::from_bytes(&tampered).is_err());
+
+        let missing = SymbolMap::new(vec![MapSymbol {
+            address: base,
+            name: "_text".to_owned(),
+        }])
+        .unwrap();
+        assert!(SidecarKaslrAnchors::from_symbols(&missing, 0x20_0000).is_err());
+    }
+
+    #[test]
     fn btf_overlays_load_info_abi_with_aligned_storage() {
         let current = KernelBtf {
             file_offset: 0,
@@ -3278,6 +3850,7 @@ mod tests {
                 hdr_offset: 16,
                 len_offset: 24,
             }),
+            sidecar: None,
         };
         let current_abi = GKI_ABI.apply_btf(&current).unwrap();
         assert_eq!(current_abi.load_info_storage_size, 256);
@@ -3291,6 +3864,7 @@ mod tests {
                 hdr_offset: 24,
                 len_offset: 32,
             }),
+            sidecar: None,
         };
         let abi = GKI_ABI.apply_btf(&btf).unwrap();
         assert_eq!(abi.load_info_structure_size, Some(264));

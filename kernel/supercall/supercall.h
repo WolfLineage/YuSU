@@ -24,6 +24,11 @@ int ksu_install_fd(void);
 int ksu_install_su_fd(void);
 bool ksu_is_su_session_fd(const struct file *filp);
 
+/* Read-only query of the calling driver fd's permission bits. */
+long ksu_supercall_get_fd_info(const struct file *filp, void __user *arg);
+/* Collect PIDs holding driver, file-wrapper or UID-policy fds. */
+int ksu_collect_fd_holder_pids(__s32 *pids, u32 capacity);
+
 void ksu_supercalls_init(void);
 void ksu_supercalls_exit(void);
 #endif // __KSU_H_SUPERCALL

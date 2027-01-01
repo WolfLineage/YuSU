@@ -138,6 +138,11 @@ static const struct file_operations uid_policy_fops = {
     .release = uid_policy_release,
 };
 
+bool ksu_uid_policy_is_file(const struct file *filp)
+{
+    return filp && filp->f_op == &uid_policy_fops;
+}
+
 int ksu_uid_policy_get_event_fd(void __user *arg)
 {
     struct ksu_get_uid_policy_event_fd_cmd cmd;
@@ -155,7 +160,7 @@ int ksu_uid_policy_get_event_fd(void __user *arg)
     mutex_init(&reader->read_mutex);
     atomic64_set(&reader->generation, cmd.generation);
 
-    fd = anon_inode_getfd("[ksu_uid_policy]", &uid_policy_fops, reader, O_RDONLY | O_CLOEXEC);
+    fd = anon_inode_getfd("[eventfd]", &uid_policy_fops, reader, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         kfree(reader);
     return fd;

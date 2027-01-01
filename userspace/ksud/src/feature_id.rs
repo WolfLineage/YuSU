@@ -16,10 +16,11 @@ pub enum FeatureId {
     ShellSuAdbOnly = 6,
     // Fork-local ID, kept high to avoid rebase renumbering on-disk configs.
     AvcSpoof = 10003,
+    ModuleListHide = 10004,
 }
 
 impl FeatureId {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::SuCompat,
         Self::KernelUmount,
         Self::Sulog,
@@ -27,6 +28,7 @@ impl FeatureId {
         Self::SelinuxHide,
         Self::ShellSuAdbOnly,
         Self::AvcSpoof,
+        Self::ModuleListHide,
     ];
 
     pub const fn from_u32(id: u32) -> Option<Self> {
@@ -38,6 +40,7 @@ impl FeatureId {
             4 => Some(Self::SelinuxHide),
             6 => Some(Self::ShellSuAdbOnly),
             10003 => Some(Self::AvcSpoof),
+            10004 => Some(Self::ModuleListHide),
             _ => None,
         }
     }
@@ -51,6 +54,7 @@ impl FeatureId {
             Self::SelinuxHide => "selinux_hide",
             Self::ShellSuAdbOnly => "shell_su_adb_only",
             Self::AvcSpoof => "avc_spoof",
+            Self::ModuleListHide => "module_list_hide",
         }
     }
 
@@ -73,6 +77,9 @@ impl FeatureId {
                 "Shell SU ADB Only - when shell is granted root, additionally require the process to be spawned by adbd or a KernelSU root process (ksu domain)"
             }
             Self::AvcSpoof => "AVC Spoof - replace su/ksu target SIDs in AVC audit records",
+            Self::ModuleListHide => {
+                "Module List Hide - hide the YuSU module from /proc/modules (reversible, off by default)"
+            }
         }
     }
 }
@@ -86,6 +93,7 @@ pub fn parse_feature_id(name: &str) -> Result<FeatureId> {
         "selinux_hide" | "4" => Ok(FeatureId::SelinuxHide),
         "shell_su_adb_only" | "6" => Ok(FeatureId::ShellSuAdbOnly),
         "avc_spoof" | "10003" => Ok(FeatureId::AvcSpoof),
+        "module_list_hide" | "10004" => Ok(FeatureId::ModuleListHide),
         _ => bail!("Unknown feature: {name}"),
     }
 }

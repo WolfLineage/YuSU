@@ -19,6 +19,10 @@ mod android {
                 // don't extract internal executables and kernel modules
                 continue;
             }
+            if file == "sidecar_outer.bin" || file == "sidecar_inner.bin" {
+                // sidecar firmware is embedded in a patched boot.img, never extracted to /data/adb
+                continue;
+            }
             let path = format!("{BINARY_DIR}{file}");
             // Asset::get() inflates the embedded file on every call (rust-embed
             // "compression"). Skip it when the binary is already there: this runs

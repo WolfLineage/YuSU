@@ -252,12 +252,46 @@ pub fn set_feature(id: &str, value: u64) -> Result<()> {
 
     set_kernel_feature(feature_id, value)?;
 
+    if value != 0 && is_high_risk_feature(feature_id) {
+        crate::quarantine::record_suspect(
+            crate::quarantine::SuspectKind::Feature,
+            feature_id.name(),
+        );
+    }
+
     println!(
         "Feature '{}' set to {value} ({})",
         feature_id.name(),
         if value != 0 { "enabled" } else { "disabled" }
     );
 
+    Ok(())
+}
+
+const fn is_high_risk_feature(feature_id: FeatureId) -> bool {
+    matches!(
+        feature_id,
+        FeatureId::SelinuxHide | FeatureId::AvcSpoof | FeatureId::ModuleListHide
+    )
+}
+
+/// Rolls a quarantined feature back to 0 in both the kernel and the persisted
+/// `.feature_config`, without touching any other feature.
+pub fn quarantine_rollback(feature_name: &str) -> Result<()> {
+    let feature_id = parse_feature_id(feature_name)?;
+    if let Err(error) = set_kernel_feature(feature_id, 0) {
+        log::warn!(
+            "quarantine: kernel rollback for feature {} failed: {error:#}",
+            feature_id.name()
+        );
+    }
+    let mut features = load_binary_config().unwrap_or_else(|error| {
+        log::warn!("quarantine: cannot read feature config for rollback: {error:#}");
+        HashMap::new()
+    });
+    features.insert(feature_id as u32, 0);
+    save_binary_config(&features)?;
+    log::warn!("quarantine: rolled feature {} back to 0", feature_id.name());
     Ok(())
 }
 

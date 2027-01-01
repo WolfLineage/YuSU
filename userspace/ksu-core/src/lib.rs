@@ -15,8 +15,11 @@ pub mod archive;
 #[cfg(feature = "payload")]
 pub mod boot_kmi;
 pub mod driver;
+pub mod hmac;
 #[cfg(feature = "payload")]
 pub mod payload;
 pub mod profile;
+#[cfg(feature = "sidecar")]
+pub mod sidecar;
 pub mod supercall;
 pub mod uapi;

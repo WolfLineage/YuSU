@@ -18,6 +18,7 @@ mod boot_patch;
 mod cli;
 #[cfg(not(target_os = "android"))]
 mod cli_non_android;
+mod crc32c;
 #[cfg(target_os = "android")]
 mod debug;
 mod defs;
@@ -46,12 +47,21 @@ mod module_config;
 mod preinit;
 #[cfg(target_os = "android")]
 mod profile;
+mod quarantine;
 #[cfg(target_os = "android")]
 mod resetprop;
 #[cfg(target_os = "android")]
 mod restorecon;
 #[cfg(target_os = "android")]
 mod sepolicy;
+#[cfg(feature = "sidecar")]
+mod sidecar_cli;
+#[cfg(feature = "sidecar")]
+mod sidecar_fdt;
+#[cfg(feature = "sidecar")]
+mod sidecar_patch;
+#[cfg(feature = "sidecar")]
+mod sidecar_revive;
 #[cfg(target_os = "android")]
 mod soft_reboot;
 #[cfg(target_os = "android")]

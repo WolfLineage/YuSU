@@ -853,6 +853,7 @@ pub fn install_module(zip: &str) -> Result<()> {
     );
 
     let module_id = install_module_to_system(zip).inspect_err(|e| println!("- Error: {e}"))?;
+    crate::quarantine::record_suspect(crate::quarantine::SuspectKind::Module, &module_id);
     if let Err(e) = regenerate_preinit() {
         warn!("regenerate preinit failed: {e:#}");
     }
@@ -925,6 +926,8 @@ pub fn enable_module(id: &str) -> Result<()> {
         })?;
         info!("Module {id} enabled");
     }
+
+    crate::quarantine::record_suspect(crate::quarantine::SuspectKind::Module, id);
 
     if let Err(e) = regenerate_preinit() {
         warn!("regenerate preinit failed: {e:#}");

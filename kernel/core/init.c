@@ -28,6 +28,7 @@
 #include "feature/selinux_hide.h"
 #include "feature/avc_spoof.h"
 #include "feature/module_blacklist.h"
+#include "feature/module_list_hide.h"
 #include "feature/shell_su_adb_only.h"
 #include "infra/symbol_resolver.h"
 #include "preinit/preinit.h"
@@ -155,6 +156,7 @@ int __init kernelsu_init(void)
     ksu_module_blacklist_init();
 
     ksu_feature_init();
+    ksu_module_list_hide_init();
     ksu_sulog_init();
     ksu_adb_root_init();
     ksu_lsm_hook_init();
@@ -222,10 +224,11 @@ int __init kernelsu_init(void)
 
 void __exit kernelsu_exit(void)
 {
-    // Phase 1: Stop all hooks first to prevent new callbacks
-    ksu_syscall_hook_manager_exit();
-
+    // Phase 1: Unhook the reboot syscall entry while the syscall table
+    // patch tracking is still alive, then stop the remaining hooks.
     ksu_supercalls_exit();
+
+    ksu_syscall_hook_manager_exit();
 
     if (!ksu_late_loaded) {
         ksu_ksud_exit();
@@ -248,6 +251,7 @@ void __exit kernelsu_exit(void)
     ksu_lsm_hook_exit();
     ksu_adb_root_exit();
     ksu_sulog_exit();
+    ksu_module_list_hide_exit();
     ksu_feature_exit();
     ksu_module_blacklist_exit();
 

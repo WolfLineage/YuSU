@@ -113,3 +113,13 @@ pub fn lookup_symbols(names: &[&str]) -> Result<Vec<Option<u64>>> {
 pub fn set_ksu_no_new_privs() -> Result<()> {
     ksu_core::supercall::set_ksu_no_new_privs().map_err(Into::into)
 }
+
+/// Lists PIDs holding KernelSU driver, wrapper or UID-policy file descriptors.
+pub fn get_fd_holders() -> Result<Vec<i32>> {
+    ksu_core::supercall::get_fd_holders().map_err(Into::into)
+}
+
+/// Ensures the kernel module is present in the modules list before unload.
+pub fn restore_module_list() -> Result<()> {
+    ksu_core::supercall::restore_module_list().map_err(Into::into)
+}

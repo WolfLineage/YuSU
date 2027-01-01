@@ -15,6 +15,7 @@ enum ksu_feature_slot {
     KSU_SLOT_SELINUX_HIDE,
     KSU_SLOT_SHELL_SU_ADB_ONLY,
     KSU_SLOT_AVC_SPOOF,
+    KSU_SLOT_MODULE_LIST_HIDE,
     KSU_FEATURE_SLOTS
 };
 
@@ -26,6 +27,7 @@ static const u32 slot_feature_ids[KSU_FEATURE_SLOTS] = {
     [KSU_SLOT_SELINUX_HIDE] = KSU_FEATURE_SELINUX_HIDE,
     [KSU_SLOT_SHELL_SU_ADB_ONLY] = KSU_FEATURE_SHELL_SU_ADB_ONLY,
     [KSU_SLOT_AVC_SPOOF] = KSU_FEATURE_AVC_SPOOF,
+    [KSU_SLOT_MODULE_LIST_HIDE] = KSU_FEATURE_MODULE_LIST_HIDE,
 };
 
 static const char *const feature_names[KSU_FEATURE_SLOTS] = {
@@ -36,6 +38,7 @@ static const char *const feature_names[KSU_FEATURE_SLOTS] = {
     [KSU_SLOT_SELINUX_HIDE] = "selinux_hide",
     [KSU_SLOT_SHELL_SU_ADB_ONLY] = "shell_su_adb_only",
     [KSU_SLOT_AVC_SPOOF] = "avc_spoof",
+    [KSU_SLOT_MODULE_LIST_HIDE] = "module_list_hide",
 };
 
 static const struct ksu_feature_handler *feature_handlers[KSU_FEATURE_SLOTS];

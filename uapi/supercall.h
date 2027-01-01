@@ -13,7 +13,9 @@
 // 5: add EVENT_SERVICES with a start/skip result
 // 6: add KSU_IOCTL_LOOKUP_SYMBOLS and KSU_GET_INFO_FLAG_PREINIT; modules.rc and preinit may live under /metadata/vold/ksu
 // 7: UID policy snapshots and change notifications
-static const __u32 KERNEL_SU_UAPI_VERSION = 7;
+// 8: generic anon-inode names, KSU_IOCTL_GET_FD_INFO, KSU_IOCTL_GET_FD_HOLDERS and
+//    KSU_IOCTL_RESTORE_MODULE_LIST
+static const __u32 KERNEL_SU_UAPI_VERSION = 8;
 
 /* Magic numbers for reboot hook to install fd */
 static const __u32 KSU_INSTALL_MAGIC1 = 0xDEADBEEF;
@@ -218,6 +220,25 @@ struct ksu_lookup_symbols_cmd {
 
 static const __u32 KSU_LOOKUP_SYMBOLS_MAX = 1024;
 
+/* Permissions reported for a driver fd by KSU_IOCTL_GET_FD_INFO. */
+static const __u32 KSU_DRIVER_PERMISSION_SU_SESSION = (1U << 0);
+
+struct ksu_get_fd_info_cmd {
+    __u32 permissions; /* Output: KSU_DRIVER_PERMISSION_* bits */
+    __u32 reserved; /* Output: zero */
+};
+
+/*
+ * Lists PIDs that hold a KernelSU driver, file-wrapper or UID-policy fd.
+ * Returns the total number of matching PIDs in count; up to capacity PIDs are
+ * written to pids. A short buffer still returns the required count.
+ */
+struct ksu_get_fd_holders_cmd {
+    __aligned_u64 pids; /* Input: user pointer to __s32 array, may be 0 if capacity is 0 */
+    __u32 capacity; /* Input: array capacity in entries */
+    __u32 count; /* Output: total number of matching PIDs */
+};
+
 static const __u8 KSU_UMOUNT_WIPE = 0; /* ignore everything and wipe list */
 static const __u8 KSU_UMOUNT_ADD = 1; /* add entry (path + flags) */
 static const __u8 KSU_UMOUNT_DEL = 2; /* delete entry, strcmp */
@@ -254,5 +275,8 @@ static const __u32 KSU_IOCTL_LOOKUP_SYMBOLS = _IOW('K', 22, struct ksu_lookup_sy
 static const __u32 KSU_IOCTL_CHECK_FASTBOOTD = _IOC(_IOC_READ, 'K', 23, 0);
 static const __u32 KSU_IOCTL_GET_UID_POLICY_SNAPSHOT = _IOWR('K', 24, struct ksu_get_uid_policy_snapshot_cmd);
 static const __u32 KSU_IOCTL_GET_UID_POLICY_EVENT_FD = _IOW('K', 25, struct ksu_get_uid_policy_event_fd_cmd);
+static const __u32 KSU_IOCTL_GET_FD_INFO = _IOR('K', 26, struct ksu_get_fd_info_cmd);
+static const __u32 KSU_IOCTL_GET_FD_HOLDERS = _IOWR('K', 27, struct ksu_get_fd_holders_cmd);
+static const __u32 KSU_IOCTL_RESTORE_MODULE_LIST = _IO('K', 28);
 
 #endif
